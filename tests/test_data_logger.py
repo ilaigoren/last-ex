@@ -36,7 +36,7 @@ def test_csv_header_and_row_format(out_dir):
             logger.log(FramePacket(img, i, i / 25), ControlCommand(wheel=-12.34, speed=55.0))
     rows = read_csv(Path(out_dir) / "log.csv")
     assert rows[0] == CSV_HEADER == ["time", "frame", "wheel", "speed"]
-    assert rows[1] == ["0.000", "0", "-12.3", "55.0"]
+    assert rows[1] == ["0.000", "0", "43.8", "55.0"]  # wheel -12.34 (signed) = 43.8 % (50 = straight)
     assert [r[1] for r in rows[1:]] == ["0", "1", "2"]
     assert [r[0] for r in rows[1:]] == ["0.000", "0.040", "0.080"]
 
@@ -77,5 +77,5 @@ def test_file_pipeline_is_frame_synchronised(out_dir, road_frame, tmp_path):
     assert len(rows) == 10
     for t, frame, wheel, speed in rows:
         assert abs(float(t) - int(frame) / 20.0) < 1e-3
-        assert -100 <= float(wheel) <= 100 and 0 <= float(speed) <= 100
+        assert 0 <= float(wheel) <= 100 and 0 <= float(speed) <= 100
     assert frame_count(Path(out_dir) / "overlay.mp4") == 10

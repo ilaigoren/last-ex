@@ -90,7 +90,10 @@ def build_packet(steering: int, throttle: int) -> bytes:
 
 
 def command_to_bytes(command: ControlCommand, config: RCConfig) -> tuple:
-    """Map Wheel % / Speed % onto the car's steering and throttle bytes."""
+    """Map a command onto the car's steering and throttle bytes.
+
+    Wheel 50 % (straight) -> 0x80, 0 % (full left) -> 0x40, 100 % (full right) -> 0xC0.
+    """
     wheel = -command.wheel if config.invert_steering else command.wheel
     if wheel >= 0:
         steering = CENTER + wheel / 100.0 * (config.steering_max - CENTER)
@@ -111,6 +114,7 @@ class RCActuator(CarActuator):
         self._packet = build_packet(CENTER, THROTTLE_STOP)
         self.packets_sent = 0
         self._running = True
+        self._closed = False
         self._thread = threading.Thread(target=self._heartbeat, daemon=True)
         self._thread.start()
 
@@ -131,6 +135,8 @@ class RCActuator(CarActuator):
             time.sleep(period)
 
     def send_command(self, command: ControlCommand) -> None:
+        if self._closed:
+            return
         packet = build_packet(*command_to_bytes(command, self.config))
         with self._lock:
             self._packet = packet
@@ -140,7 +146,13 @@ class RCActuator(CarActuator):
             pass
 
     def stop(self) -> None:
-        """Stop + center, sent 10x over 0.5 s because UDP packets can get lost."""
+        """Stop + center, sent 10x over 0.5 s because UDP packets can get lost.
+
+        Safe to call more than once: later calls do nothing.
+        """
+        if self._closed:
+            return
+        self._closed = True
         stop_packet = build_packet(CENTER, THROTTLE_STOP)
         with self._lock:
             self._packet = stop_packet

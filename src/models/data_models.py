@@ -14,7 +14,7 @@ from typing import Tuple
 
 import numpy as np
 
-WHEEL_LIMIT = 100.0  # Wheel % range is [-100, +100]  (negative = left, positive = right)
+WHEEL_LIMIT = 100.0  # internal steering range [-100, +100] (negative = left, positive = right)
 SPEED_LIMIT = 100.0  # Speed % range is [0, 100]       (0 = stopped, never reverse)
 
 
@@ -63,14 +63,27 @@ class ControlCommand:
 
     Values are clamped on construction, so a ControlCommand can never ask for
     more than full lock or for reverse driving.
+
+    ``wheel`` is signed (easy steering math: 0 = straight). People see the
+    assignment's scale instead, ``wheel_percent``: 0 % = full left,
+    50 % = straight, 100 % = full right (so 55 % is "a bit right of forward").
     """
 
-    wheel: float  # -100 (full left) .. +100 (full right)
+    wheel: float  # -100 (full left) .. 0 (straight) .. +100 (full right)
     speed: float  # 0 (stop) .. 100 (full forward)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "wheel", clamp(float(self.wheel), -WHEEL_LIMIT, WHEEL_LIMIT))
         object.__setattr__(self, "speed", clamp(float(self.speed), 0.0, SPEED_LIMIT))
+
+    @property
+    def wheel_percent(self) -> float:
+        """Steering on the assignment's scale: 0 = full left, 50 = straight, 100 = full right."""
+        return 50.0 + self.wheel / 2.0
+
+    @classmethod
+    def from_wheel_percent(cls, wheel_percent: float, speed: float) -> "ControlCommand":
+        return cls(wheel=(wheel_percent - 50.0) * 2.0, speed=speed)
 
     @classmethod
     def stop(cls) -> "ControlCommand":

@@ -41,7 +41,7 @@ class OverlayRenderer:
 
         # HUD box
         font, scale = cv2.FONT_HERSHEY_SIMPLEX, 0.8 * s
-        lines = [f"Wheel: {command.wheel:+.0f}%", f"Speed: {command.speed:.0f}%"]
+        lines = [f"Wheel: {command.wheel_percent:.0f}%", f"Speed: {command.speed:.0f}%"]
         if not detection.found:
             lines.append("LANE LOST")
         line_h = int(34 * s)

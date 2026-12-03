@@ -3,8 +3,8 @@
 import csv
 from pathlib import Path
 
-from src.actuators.actuators import (BASE_PACKET, CENTER, THROTTLE_STOP, MockActuator, RCConfig,
-                                     SimActuator, build_packet, command_to_bytes)
+from src.actuators.actuators import (BASE_PACKET, CENTER, THROTTLE_STOP, MockActuator, RCActuator,
+                                     RCConfig, SimActuator, build_packet, command_to_bytes)
 from src.control.pid_controller import PIDController
 from src.engine.autonomous_loop import AutonomousLoop
 from src.engine.benchmark import Scenario, run_scenario
@@ -76,3 +76,19 @@ def test_rc_mapping_ranges_and_no_reverse():
     for wheel in (-100, 0, 100):
         for speed in (-50, 0, 50, 100):
             assert command_to_bytes(ControlCommand(wheel, speed), cfg)[1] >= THROTTLE_STOP
+
+
+def test_rc_bytes_on_the_wheel_percent_scale():
+    cfg = RCConfig()
+    as_bytes = lambda pct: command_to_bytes(ControlCommand.from_wheel_percent(pct, 0), cfg)[0]  # noqa: E731
+    assert (as_bytes(0), as_bytes(50), as_bytes(100)) == (0x40, CENTER, 0xC0)
+
+
+def test_rc_stop_can_be_called_twice():
+    rc = RCActuator(RCConfig(dry_run=True))
+    rc.send_command(ControlCommand(20, 30))
+    rc.stop()
+    sent = rc.packets_sent
+    rc.stop()                              # no exception, no packets on the closed socket
+    rc.send_command(ControlCommand(0, 50))  # ignored after stop
+    assert rc.packets_sent == sent

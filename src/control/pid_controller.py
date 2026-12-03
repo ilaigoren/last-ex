@@ -59,6 +59,10 @@ class PIDController(Controller):
             # Keep the last steering (the lane probably went out of view on the
             # side we were already turning to) and slow down; stop if it lasts.
             self._lost_time += dt
+            # Forget the old error: when the lane comes back the D term must not
+            # compare it with a stale value (that would kick the steering).
+            self._prev_error = None
+            self._integral *= 0.9
             speed = cfg.lost_speed if self._lost_time < cfg.lost_timeout_s else 0.0
             return ControlCommand(wheel=self._wheel, speed=speed)
         self._lost_time = 0.0

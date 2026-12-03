@@ -94,3 +94,32 @@ def test_reset_clears_state():
     settle(ctrl, seen(0.8))
     ctrl.reset()
     assert ctrl.compute_controls(DetectionResult.lost(), 0.04).wheel == 0.0
+
+
+def test_no_derivative_kick_when_the_lane_comes_back():
+    """Lost for a while, then re-found at a new angle: the D term must not spike."""
+    cfg = PIDConfig(kp=0.0, ki=0.0, kd=20.0, max_wheel_rate=1e6)
+    ctrl = PIDController(cfg)
+    settle(ctrl, seen(-0.6), steps=5)
+    for _ in range(5):
+        ctrl.compute_controls(DetectionResult.lost(), 0.04)
+    cmd = ctrl.compute_controls(seen(0.6), 0.04)  # without the fix: 20 * 1.2 / 0.04 = 600 -> full lock
+    assert cmd.wheel == pytest.approx(0.0)
+
+
+def test_integral_decays_while_lost():
+    ctrl = PIDController(PIDConfig(ki=50.0))
+    settle(ctrl, seen(0.5), steps=20)
+    before = ctrl._integral
+    for _ in range(5):
+        ctrl.compute_controls(DetectionResult.lost(), 0.04)
+    assert 0 < ctrl._integral < before
+
+
+def test_wheel_percent_uses_the_assignment_scale():
+    """0 % = full left, 50 % = straight, 100 % = full right."""
+    assert ControlCommand(wheel=0, speed=0).wheel_percent == 50.0
+    assert ControlCommand(wheel=-100, speed=0).wheel_percent == 0.0
+    assert ControlCommand(wheel=100, speed=0).wheel_percent == 100.0
+    assert ControlCommand(wheel=10, speed=0).wheel_percent == 55.0  # "a bit right of forward"
+    assert ControlCommand.from_wheel_percent(55, 60).wheel == pytest.approx(10.0)

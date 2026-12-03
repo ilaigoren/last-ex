@@ -3,12 +3,12 @@
 CSV format (one row per processed frame, synchronised with the videos):
 
     time,frame,wheel,speed
-    0.000,0,+0.0,40.0
-    0.040,1,+3.5,39.3
+    0.000,0,50.0,40.0
+    0.040,1,51.8,39.3
 
 * ``time``  - seconds on the source timeline (video time / sim time / live wall time)
 * ``frame`` - frame index, identical to the frame number in both videos
-* ``wheel`` - steering in % (-100 = full left, +100 = full right)
+* ``wheel`` - steering in % (0 = full left, 50 = straight, 100 = full right)
 * ``speed`` - throttle in % (0 = stop, 100 = full forward; never negative)
 
 Writing video is slow, so frames go into a queue and a background thread
@@ -66,7 +66,7 @@ class DataLogger:
             raise RuntimeError("data logger failed") from self._error
         original = packet.image if self.save_original else None
         overlay = overlay if self.save_overlay else None
-        self._queue.put((packet.timestamp, packet.index, command.wheel, command.speed, original, overlay))
+        self._queue.put((packet.timestamp, packet.index, command.wheel_percent, command.speed, original, overlay))
 
     def close(self) -> None:
         if self._closed:
@@ -96,7 +96,7 @@ class DataLogger:
                 continue  # keep draining so producers never block forever
             try:
                 t, idx, wheel, speed, original, overlay = item
-                self._csv.writerow([f"{t:.3f}", idx, f"{wheel:+.1f}", f"{speed:.1f}"])
+                self._csv.writerow([f"{t:.3f}", idx, f"{wheel:.1f}", f"{speed:.1f}"])
                 self.rows_written += 1
                 if original is not None:
                     self._write("original", self.original_path, original)

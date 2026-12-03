@@ -6,7 +6,8 @@ import pytest
 
 from src.simulation.fpv_simulator import FPVSimulator
 from src.simulation.track import Track
-from src.vision.cv_lane_detector import CVLaneDetector
+from src.vision.calibrator import config_from_sliders, sliders_from_config
+from src.vision.cv_lane_detector import CVLaneDetector, LaneDetectorConfig
 
 
 def test_centered_road_gives_small_offset(road_frame):
@@ -81,3 +82,31 @@ def test_detector_runs_fast_enough(road_frame):
         det.detect(frame)
     per_frame_ms = (time.perf_counter() - t) / 20 * 1000
     assert per_frame_ms < 40  # one frame period at 25 fps
+
+
+def test_drawn_center_line_bends_with_a_curve():
+    """The yellow overlay line follows the curve instead of being one straight segment."""
+    sim = FPVSimulator(Track.oval())
+    track = sim.track
+    i = int(len(track.points) * 0.08)
+    sim.state.x, sim.state.y = track.points[i]
+    sim.state.yaw = float(np.arctan2(track.tangents[i][1], track.tangents[i][0]))
+    pts = np.array(CVLaneDetector().detect(sim.render()).center_points, float)
+    line = np.polyfit(pts[:, 1], pts[:, 0], 1)
+    assert np.abs(np.polyval(line, pts[:, 1]) - pts[:, 0]).max() > 2.0  # pixels off a straight line
+
+
+def test_vision_config_save_and_load(tmp_path):
+    cfg = LaneDetectorConfig(asphalt_lower=(90, 20, 5), roi_top=0.6)
+    path = str(tmp_path / "vision.json")
+    cfg.save(path)
+    assert LaneDetectorConfig.load(path) == cfg
+    assert LaneDetectorConfig.load(None) == LaneDetectorConfig()
+
+
+def test_calibration_sliders_round_trip():
+    cfg = LaneDetectorConfig()
+    assert config_from_sliders(cfg, sliders_from_config(cfg)) == cfg
+    new = config_from_sliders(cfg, (100, 30, 15, 130, 200, 110, 60))
+    assert new.asphalt_lower == (100, 30, 15) and new.asphalt_upper == (130, 200, 110)
+    assert new.roi_top == 0.6
