@@ -53,7 +53,7 @@ The same software must also run on recorded FPV videos (offline evaluation) and 
 | NFR-4 Safety | Car stops on exit, error, lost lane (after timeout) and stream loss; stopping twice is harmless | — | FR-6, FR-8, `test_rc_stop_can_be_called_twice` |
 | NFR-5 Simplicity (KISS) | Install with `pip install -r requirements.txt` (OpenCV, NumPy, pytest only); no GPU, no ML training data | ≤ 3 dependencies | 3 |
 | NFR-6 Modularity (OOP) | Every stage sits behind an abstract interface and is injected into the loop | 4 ABCs | implemented |
-| NFR-7 Testability | Headless automated tests cover every module | pytest | 55 tests |
+| NFR-7 Testability | Headless automated tests cover every module | pytest | 57 tests |
 | NFR-8 Portability | Windows / macOS / Linux, Python ≥ 3.9 | — | developed on Windows, Python 3.13 |
 | NFR-9 Reproducibility | Simulator runs and noise are deterministic for a given seed | — | `test_noise_is_reproducible_and_bounded` |
 

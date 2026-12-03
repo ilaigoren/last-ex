@@ -34,7 +34,7 @@ means more laps. The derivative gain is what keeps faster driving stable.
 
 | Video | Frames | FPS | Lane found | Latency mean / p95 | Processing speed (incl. 2× 1080p encoding) | Outputs |
 |---|---|---|---|---|---|---|
-| `2026110811243200.mp4` → `outputs/video_1` | 893 | 25.02 | 93.3 % | 4.1 / 6.7 ms | 30.0 fps | original.mp4, overlay.mp4, log.csv |
+| `2026110811243200.mp4` → `outputs/video_1` | 893 | 25.02 | 93.3 % | 2.9 / 3.9 ms | 38.2 fps | original.mp4, overlay.mp4, log.csv |
 | `2026110811251900.mp4` → `outputs/video_2` | 712 | 24.96 | 93.1 % | 4.1 / 4.8 ms | 31.0 fps | ✓ |
 | `2026110811270800.mp4` → `outputs/video_3` | 736* | 24.81 | 93.5 % | 4.0 / 4.9 ms | 31.7 fps | ✓ |
 
@@ -45,7 +45,10 @@ Checks:
 * `log.csv` has the header `time,frame,wheel,speed`. `time = frame / fps` (synchronised with the video), Wheel stays within 0…100 (50 = straight) and Speed within 0…100.
 * Latency is about **10× below** the 40 ms frame budget at 25 fps. The curved overlay fit adds only ~0.04 ms;
   the detector alone measures ~3 ms per 1080p frame, and run-to-run machine load explains the rest.
-* The yellow line now bends with the road (a quadratic fit for drawing only; steering still uses the stable straight-line fit).
+* The yellow line bends with the road (a quadratic fit for drawing only; steering still uses the stable straight-line fit)
+  and is smoothed over frames (EMA, α = 0.35, reset after > 3 lost frames). On video 1 this halves the
+  frame-to-frame movement of the drawn line (mean 105 → 54 px, p95 330 → 155 px at 1920 px width), while the
+  steering offsets, and therefore `log.csv`, are unchanged.
 * The ~7 % "lane lost" frames are mostly ones where the human driver pointed the car at a wall or off the mat.
   A few still show road at a sharp angle or across an intersection. In those frames the controller holds its
   last steering at crawl speed, as designed.

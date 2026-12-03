@@ -60,6 +60,10 @@ class LaneDetectorConfig:
     # road edges are visible.
     width_slope: float = 2.2
     width_learning_rate: float = 0.1
+    # The drawn yellow line only (steering offsets are NOT smoothed, so the PID stays
+    # responsive): exponential moving average over frames, weight of the newest frame.
+    draw_smoothing_alpha: float = 0.35
+    draw_reset_after_lost: int = 3    # forget the smoothed line after this many lost frames
 
     # --------------------------------------------------- save / load (calibrate mode)
     def save(self, path: str) -> None:
@@ -84,6 +88,8 @@ class CVLaneDetector(LaneDetector):
         self.config = config or LaneDetectorConfig()
         self._width_slope = self.config.width_slope
         self._last_bottom_x: Optional[float] = None  # in normalised [0, 1] image coords
+        self._draw_state: Optional[np.ndarray] = None  # smoothed [a, b, c, y_lo, y_hi] of the drawn line
+        self._lost_frames = 0
         kw, kh = self.config.close_kernel
         self._kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (kw, kh))
         self._open_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
@@ -92,6 +98,8 @@ class CVLaneDetector(LaneDetector):
     def reset(self) -> None:
         self._width_slope = self.config.width_slope
         self._last_bottom_x = None
+        self._draw_state = None
+        self._lost_frames = 0
 
     # ------------------------------------------------------------------ public
     def road_mask(self, frame: np.ndarray) -> Tuple[np.ndarray, int]:
@@ -120,7 +128,7 @@ class CVLaneDetector(LaneDetector):
         scale = w0 / float(w)
         roi_top_px = int(round(y0 * scale))
         if rh < 2:
-            return DetectionResult.lost(roi_top_px)
+            return self._lost(roi_top_px)
         horizon_y = cfg.horizon * (h0 / scale)
 
         rows = np.linspace(rh - 1, 0, cfg.n_scanlines).astype(int)  # bottom -> top
@@ -146,7 +154,7 @@ class CVLaneDetector(LaneDetector):
 
         if len(centers) < cfg.min_valid_rows:
             self._last_bottom_x = None
-            return DetectionResult.lost(roi_top_px)
+            return self._lost(roi_top_px)
 
         xs = np.array([c[0] for c in centers])
         ys = np.array([c[1] for c in centers])
@@ -166,9 +174,11 @@ class CVLaneDetector(LaneDetector):
         # The drawn yellow line may bend with the road: a weighted quadratic through
         # the measured centers, drawn only between the measured rows (no extrapolation).
         weights = np.array([c[2] for c in centers])
-        draw_coeffs = np.polyfit(ys, xs, 2, w=weights) if len(centers) >= 4 else coeffs
-        y_draw = np.linspace(y_lo, y_hi, 16)
-        x_draw = np.clip(np.polyval(draw_coeffs, y_draw), 0, w - 1)
+        draw_coeffs = (np.polyfit(ys, xs, 2, w=weights) if len(centers) >= 4
+                       else np.concatenate(([0.0], coeffs)))  # a straight line as a quadratic
+        a, b, c, y_lo_s, y_hi_s = self._smooth_drawn_line(np.array([*draw_coeffs, y_lo, y_hi]))
+        y_draw = np.linspace(y_lo_s, y_hi_s, 16)
+        x_draw = np.clip(np.polyval((a, b, c), y_draw), 0, w - 1)
         points = tuple(
             (int(round(x * scale)), int(round((y + y0) * scale))) for x, y in zip(x_draw, y_draw)
         )
@@ -182,6 +192,22 @@ class CVLaneDetector(LaneDetector):
         )
 
     # ----------------------------------------------------------------- helpers
+    def _lost(self, roi_top_px: int) -> DetectionResult:
+        self._lost_frames += 1
+        if self._lost_frames > self.config.draw_reset_after_lost:
+            self._draw_state = None  # the road may look completely different when it comes back
+        return DetectionResult.lost(roi_top_px)
+
+    def _smooth_drawn_line(self, state: np.ndarray) -> np.ndarray:
+        """EMA of the drawn curve (coefficients + row range) so the yellow line glides."""
+        self._lost_frames = 0
+        alpha = self.config.draw_smoothing_alpha
+        if self._draw_state is None:
+            self._draw_state = state
+        else:
+            self._draw_state = alpha * state + (1 - alpha) * self._draw_state
+        return self._draw_state
+
     @staticmethod
     def _runs(row: np.ndarray) -> List[Tuple[int, int]]:
         """Return [start, end) index pairs of consecutive non-zero pixels."""

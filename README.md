@@ -74,7 +74,7 @@ The UDP protocol (16-byte packet, steering byte 9, throttle byte 10, XOR checksu
   asphalt count as road. Then walk 12 scanlines bottom-up, following the road run, and take its middle.
   If only one road edge is visible, estimate the other one from perspective.
   A straight-line fit gives a near offset and a look-ahead offset in [−1, 1] for steering. The drawn
-  yellow line uses a gentle curve fit, so it bends with the road.
+  yellow line uses a gentle curve fit, so it bends with the road, smoothed over frames so it doesn't jitter.
 * **Control** ([pid_controller.py](src/control/pid_controller.py)): PID on a blend of the near and far offsets.
   The steering change per second is limited, the car slows down in curves, crawls when the lane is lost and
   stops if it stays lost.
@@ -105,7 +105,7 @@ src/io/                     video sources, overlay renderer, async data logger
 src/actuators/              Mock / Sim / real RC (UDP) actuators
 src/simulation/             tracks + FPV simulator
 src/engine/                 control loop + benchmark/tuning
-tests/                      55 unit + integration tests (pytest)
+tests/                      57 unit + integration tests (pytest)
 docs/                       SRS, simulator review, testing & benchmark, results
 videos/                     the real FPV course videos
 reference/my-car-control-master/   course starter code (car protocol reference)

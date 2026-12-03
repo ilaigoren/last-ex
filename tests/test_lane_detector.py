@@ -110,3 +110,26 @@ def test_calibration_sliders_round_trip():
     new = config_from_sliders(cfg, (100, 30, 15, 130, 200, 110, 60))
     assert new.asphalt_lower == (100, 30, 15) and new.asphalt_upper == (130, 200, 110)
     assert new.roi_top == 0.6
+
+
+def test_drawn_line_is_smoothed_but_offset_is_not(road_frame):
+    """The yellow line glides to a new position; the steering offset reacts at once."""
+    det = CVLaneDetector()
+    left, right = road_frame(-0.3), road_frame(0.3)
+    first = det.detect(left)
+    jumped = det.detect(right)
+    fresh = CVLaneDetector().detect(right)
+    assert jumped.offset == pytest.approx(fresh.offset)  # PID input not smoothed
+    x_first, x_jumped, x_fresh = (r.center_points[-1][0] for r in (first, jumped, fresh))
+    moved = (x_jumped - x_first) / (x_fresh - x_first)
+    assert moved == pytest.approx(det.config.draw_smoothing_alpha, abs=0.05)
+
+
+def test_drawn_line_smoothing_resets_after_lane_lost(road_frame):
+    det = CVLaneDetector()
+    det.detect(road_frame(-0.3))
+    blank = np.zeros((360, 640, 3), np.uint8)
+    for _ in range(det.config.draw_reset_after_lost + 1):
+        assert not det.detect(blank).found
+    right = road_frame(0.3)
+    assert det.detect(right).center_points == CVLaneDetector().detect(right).center_points
