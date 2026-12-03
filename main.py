@@ -1,0 +1,190 @@
+"""Autonomous FPV RC car - command line entry point.
+
+    python main.py video-overlay --input videos/2026110811243200.mp4
+    python main.py simulate --track oval --display
+    python main.py benchmark
+    python main.py tune --trials 20
+    python main.py live --max-throttle 0x8C          # the real car (start gently!)
+
+Run ``python main.py <mode> --help`` for all options of a mode.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import asdict, fields
+from pathlib import Path
+
+from src.actuators.actuators import MockActuator, RCActuator, RCConfig, SimActuator
+from src.control.pid_controller import PIDConfig, PIDController
+from src.engine.autonomous_loop import AutonomousLoop, LoopStats
+from src.engine.benchmark import (DEFAULT_SCENARIOS, TABLE_HEADER, Scenario, format_row,
+                                  make_simulator, run_benchmark, tune)
+from src.io.data_logger import DataLogger
+from src.io.overlay_renderer import OverlayRenderer
+from src.io.video_sources import DEFAULT_RTSP_URL, FileVideoSource, LiveStreamVideoSource, SimVideoSource
+from src.vision.cv_lane_detector import CVLaneDetector
+
+
+def load_pid(path: str | None) -> PIDConfig:
+    """PID settings from a JSON file (e.g. the output of ``tune``), else defaults."""
+    if not path:
+        return PIDConfig()
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    known = {f.name for f in fields(PIDConfig)}
+    return PIDConfig(**{k: v for k, v in data.items() if k in known})
+
+
+def print_summary(stats: LoopStats, out_dir: str | None, source_fps: float) -> None:
+    print(f"frames processed : {stats.frames}  (lane lost in {stats.lost_frames})")
+    print(f"latency          : mean {stats.mean_latency_ms:.1f} ms, p95 {stats.p95_latency_ms:.1f} ms "
+          f"(frame budget at {source_fps:.0f} fps = {1000 / source_fps:.0f} ms)")
+    print(f"processing speed : {stats.processing_fps:.1f} fps including video encoding")
+    if out_dir:
+        print(f"outputs          : {out_dir}/original.mp4, overlay.mp4, log.csv")
+
+
+def cmd_video_overlay(args: argparse.Namespace) -> None:
+    source = FileVideoSource(args.input, max_frames=args.max_frames)
+    out_dir = args.out or str(Path("outputs") / Path(args.input).stem)
+    logger = DataLogger(out_dir, fps=source.get_fps(), video_scale=args.video_scale)
+    loop = AutonomousLoop(source, CVLaneDetector(), PIDController(load_pid(args.pid)), MockActuator(),
+                          OverlayRenderer(), logger, display=args.display)
+    print(f"processing {args.input} ({source.frame_count()} frames @ {source.get_fps():.2f} fps) ...")
+    stats = loop.run()
+    print_summary(stats, out_dir, source.get_fps())
+
+
+def cmd_simulate(args: argparse.Namespace) -> None:
+    scenario = Scenario(args.track, args.duration, noise=args.noise, seed=args.seed)
+    sim = make_simulator(scenario)
+    out_dir = None if args.no_record else (args.out or str(Path("outputs") / f"sim_{args.track.replace(':', '_')}"))
+    logger = DataLogger(out_dir, fps=sim.camera.fps) if out_dir else None
+    loop = AutonomousLoop(SimVideoSource(sim, args.duration), CVLaneDetector(),
+                          PIDController(load_pid(args.pid)), SimActuator(sim),
+                          OverlayRenderer(), logger, display=args.display)
+    stats = loop.run()
+    st = sim.stats
+    print_summary(stats, out_dir, sim.camera.fps)
+    print(f"race             : {st.laps} laps ({st.clean_laps} clean) in {st.time_s:.1f} s, "
+          f"lap times {[round(t, 1) for t in st.lap_times_s]}, off-track events {st.off_track_events}")
+
+
+def cmd_live(args: argparse.Namespace) -> None:
+    rc = RCConfig(car_ip=args.ip, control_port=args.port, max_throttle=int(args.max_throttle, 0),
+                  invert_steering=args.invert_steering, dry_run=args.dry_run)
+    url = args.url or f"rtsp://{args.ip}/live/ch00_1"
+    source = LiveStreamVideoSource(url)
+    actuator = RCActuator(rc)
+    out_dir = args.out or str(Path("outputs") / "live")
+    logger = None if args.no_record else DataLogger(out_dir, fps=source.get_fps(),
+                                                     video_scale=args.video_scale)
+    print("Driving autonomously. Press Q in the video window (or Ctrl+C) to STOP the car.")
+    loop = AutonomousLoop(source, CVLaneDetector(), PIDController(load_pid(args.pid)), actuator,
+                          OverlayRenderer(), logger, display=not args.headless)
+    try:
+        stats = loop.run(max_frames=args.max_frames)
+    except KeyboardInterrupt:
+        stats = loop.stats  # loop.run() already stopped the car in its finally-block
+    print_summary(stats, out_dir if logger else None, source.get_fps())
+
+
+def cmd_benchmark(args: argparse.Namespace) -> None:
+    if args.tracks:
+        scenarios = [Scenario(t, args.duration, noise=args.noise) for t in args.tracks.split(",")]
+    else:
+        scenarios = [Scenario(s.track, args.duration, s.noise, s.seed) for s in DEFAULT_SCENARIOS]
+    print(TABLE_HEADER)
+    results = run_benchmark(scenarios, load_pid(args.pid), output_dir=args.out)
+    passed = sum(m.passed for m in results)
+    print(f"\n{passed}/{len(results)} scenarios pass the bar (>=1 lap < 60 s, never off-track). "
+          f"Saved to {args.out}/benchmark.json and .csv")
+
+
+def cmd_tune(args: argparse.Namespace) -> None:
+    train = [Scenario(t, args.duration) for t in args.train.split(",")]
+    validate = [Scenario(t, args.duration) for t in args.validate.split(",")]
+    best = tune(train, validate, trials=args.trials, seed=args.seed, base=load_pid(args.pid))
+    Path(args.save).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.save).write_text(json.dumps(asdict(best), indent=2), encoding="utf-8")
+    print(f"saved to {args.save}  (use it with: --pid {args.save})")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="Autonomous FPV RC car framework (Ex4 - The Amazing Race)")
+    sub = p.add_subparsers(dest="mode", required=True)
+
+    v = sub.add_parser("video-overlay", help="run the pipeline on a recorded FPV video")
+    v.add_argument("--input", required=True, help="path to an .mp4 file")
+    v.add_argument("--out", help="output folder (default outputs/<video name>)")
+    v.add_argument("--max-frames", type=int)
+    v.add_argument("--video-scale", type=float, default=1.0, help="scale saved videos, e.g. 0.5")
+    v.add_argument("--display", action="store_true", help="show the overlay while processing")
+    v.add_argument("--pid", help="JSON file with PID settings (from 'tune')")
+    v.set_defaults(func=cmd_video_overlay)
+
+    s = sub.add_parser("simulate", help="drive the simulated car")
+    s.add_argument("--track", default="oval", help="oval | stadium | bean | random:<seed> | file.json")
+    s.add_argument("--duration", type=float, default=60.0, help="race length in seconds")
+    s.add_argument("--noise", type=float, default=0.0, help="0 = clean camera, 1 = noise + glare")
+    s.add_argument("--seed", type=int, default=0)
+    s.add_argument("--out", help="output folder (default outputs/sim_<track>)")
+    s.add_argument("--no-record", action="store_true")
+    s.add_argument("--display", action="store_true")
+    s.add_argument("--pid")
+    s.set_defaults(func=cmd_simulate)
+
+    lv = sub.add_parser("live", help="drive the REAL car over WiFi")
+    lv.add_argument("--ip", default="172.16.11.1")
+    lv.add_argument("--port", type=int, default=23458)
+    lv.add_argument("--url", help=f"video URL (default {DEFAULT_RTSP_URL})")
+    lv.add_argument("--max-throttle", default="0x8C", help="throttle byte at Speed 100%% (0x80 = stop)")
+    lv.add_argument("--invert-steering", action="store_true", help="use if the car steers the wrong way")
+    lv.add_argument("--dry-run", action="store_true", help="do not send UDP packets")
+    lv.add_argument("--headless", action="store_true", help="no video window")
+    lv.add_argument("--max-frames", type=int)
+    lv.add_argument("--out")
+    lv.add_argument("--no-record", action="store_true")
+    lv.add_argument("--video-scale", type=float, default=0.5,
+                    help="scale of recorded videos (smaller = less CPU while driving)")
+    lv.add_argument("--pid")
+    lv.set_defaults(func=cmd_live)
+
+    b = sub.add_parser("benchmark", help="race the simulator on several tracks and report metrics")
+    b.add_argument("--tracks", help="comma separated, e.g. oval,bean,random:7 (default: standard set)")
+    b.add_argument("--duration", type=float, default=60.0)
+    b.add_argument("--noise", type=float, default=0.0)
+    b.add_argument("--out", default="outputs/benchmark")
+    b.add_argument("--pid")
+    b.set_defaults(func=cmd_benchmark)
+
+    t = sub.add_parser("tune", help="random-search the controller gains in the simulator")
+    t.add_argument("--train", default="oval,bean,random:1")
+    t.add_argument("--validate", default="stadium,random:2,random:3")
+    t.add_argument("--trials", type=int, default=15)
+    t.add_argument("--duration", type=float, default=30.0)
+    t.add_argument("--seed", type=int, default=0)
+    t.add_argument("--save", default="outputs/tuned_pid.json")
+    t.add_argument("--pid", help="starting point")
+    t.set_defaults(func=cmd_tune)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    # Windows consoles may not be able to print non-English folder names: never crash on that.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+    args = build_parser().parse_args(argv)
+    try:
+        args.func(args)
+    except (ConnectionError, FileNotFoundError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

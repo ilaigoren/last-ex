@@ -1,0 +1,192 @@
+"""2D race tracks: a closed center line plus a road width (units: meters).
+
+Scale matches the real course: a 1:64 toy car on a kids' play-mat whose
+two-lane road is ~11 cm wide (measured from the FPV videos, see
+docs/simulation_review.md).
+
+Ready-made tracks:  ``oval``, ``stadium``, ``bean``, ``random:<seed>``
+Custom tracks:      ``Track.from_json("my_track.json")`` with
+                    ``{"name": "...", "road_width": 0.11, "points": [[x, y], ...]}``
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Optional, Tuple
+
+import cv2
+import numpy as np
+
+# Colours (BGR) taken from the real play-mat footage (see docs/simulation_review.md).
+ROAD_HSV = (113, 80, 58)      # dark navy asphalt
+SAND_HSV = (22, 120, 200)     # sand / yellow areas next to the road
+GRASS_HSV = (55, 170, 150)    # green grass patches
+WHITE_BGR = (235, 235, 235)   # road markings
+FLOOR_BGR = (120, 170, 205)   # wooden floor around the mat
+
+
+def hsv_to_bgr(hsv: Tuple[int, int, int]) -> Tuple[int, int, int]:
+    pixel = np.uint8([[hsv]])
+    b, g, r = cv2.cvtColor(pixel, cv2.COLOR_HSV2BGR)[0, 0]
+    return int(b), int(g), int(r)
+
+
+class Track:
+    """A closed track described by its center line."""
+
+    def __init__(self, points: np.ndarray, road_width: float = 0.11, name: str = "custom",
+                 spacing: float = 0.005) -> None:
+        points = np.asarray(points, dtype=float)
+        if points.ndim != 2 or points.shape[1] != 2 or len(points) < 4:
+            raise ValueError("points must be an (N, 2) array with N >= 4")
+        if np.allclose(points[0], points[-1]):
+            points = points[:-1]
+        self.name = name
+        self.road_width = float(road_width)
+        self.points = self._resample(points, spacing)
+        seg = np.diff(np.vstack([self.points, self.points[:1]]), axis=0)
+        self.seg_len = np.linalg.norm(seg, axis=1)
+        self.length = float(self.seg_len.sum())
+        self.s = np.concatenate([[0.0], np.cumsum(self.seg_len)[:-1]])  # arc length per point
+        self.tangents = seg / self.seg_len[:, None]
+        self._texture: Optional[Tuple[np.ndarray, float, Tuple[float, float]]] = None
+
+    # ---------------------------------------------------------------- geometry
+    @staticmethod
+    def _resample(points: np.ndarray, spacing: float) -> np.ndarray:
+        closed = np.vstack([points, points[:1]])
+        seg = np.linalg.norm(np.diff(closed, axis=0), axis=1)
+        s = np.concatenate([[0.0], np.cumsum(seg)])
+        n = max(8, int(s[-1] / spacing))
+        targets = np.linspace(0.0, s[-1], n, endpoint=False)
+        return np.column_stack([np.interp(targets, s, closed[:, 0]), np.interp(targets, s, closed[:, 1])])
+
+    @property
+    def half_width(self) -> float:
+        return self.road_width / 2.0
+
+    def nearest(self, x: float, y: float) -> Tuple[int, float]:
+        """Index of the closest center-line point and the signed lateral offset (m, + = left)."""
+        d = self.points - (x, y)
+        i = int(np.argmin(np.einsum("ij,ij->i", d, d)))
+        tx, ty = self.tangents[i]
+        lateral = (x - self.points[i, 0]) * -ty + (y - self.points[i, 1]) * tx
+        return i, float(lateral)
+
+    def start_pose(self) -> Tuple[float, float, float]:
+        """(x, y, yaw) at the start line, facing along the track."""
+        tx, ty = self.tangents[0]
+        return float(self.points[0, 0]), float(self.points[0, 1]), float(np.arctan2(ty, tx))
+
+    def min_turn_radius(self) -> float:
+        """Smallest radius of curvature along the center line (m)."""
+        p = self.points
+        a, b, c = np.roll(p, 1, axis=0), p, np.roll(p, -1, axis=0)
+        ab, bc, ca = (np.linalg.norm(a - b, axis=1), np.linalg.norm(b - c, axis=1),
+                      np.linalg.norm(c - a, axis=1))
+        cross = np.abs((b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0])
+        with np.errstate(divide="ignore"):
+            radius = ab * bc * ca / (2.0 * cross)
+        return float(np.min(radius))
+
+    # --------------------------------------------------------------- rendering
+    def texture(self, px_per_m: float = 1000.0) -> Tuple[np.ndarray, float, Tuple[float, float]]:
+        """Top-down picture of the mat. Returns (image, px_per_m, (x_min, y_max))."""
+        if self._texture is not None and self._texture[1] == px_per_m:
+            return self._texture
+        margin = self.road_width + 0.3
+        x_min, y_min = self.points.min(axis=0) - margin
+        x_max, y_max = self.points.max(axis=0) + margin
+        w = int((x_max - x_min) * px_per_m)
+        h = int((y_max - y_min) * px_per_m)
+        rng = np.random.default_rng(7)
+        img = np.full((h, w, 3), hsv_to_bgr(SAND_HSV), np.uint8)
+        grass = hsv_to_bgr(GRASS_HSV)
+        for _ in range(int(w * h / (px_per_m ** 2) * 25)):  # scattered grass blobs (distractors)
+            cx, cy = int(rng.uniform(0, w)), int(rng.uniform(0, h))
+            r = int(rng.uniform(0.02, 0.07) * px_per_m)
+            cv2.circle(img, (cx, cy), r, grass, -1, cv2.LINE_AA)
+
+        def to_px(pts: np.ndarray) -> np.ndarray:
+            return np.column_stack([(pts[:, 0] - x_min) * px_per_m, (y_max - pts[:, 1]) * px_per_m])
+
+        center = to_px(self.points).astype(np.int32)
+        line = max(2, int(0.006 * px_per_m))  # ~6 mm wide markings
+        road_px = int(self.road_width * px_per_m)
+        cv2.polylines(img, [center], True, WHITE_BGR, road_px + 2 * line, cv2.LINE_AA)  # edge lines
+        cv2.polylines(img, [center], True, hsv_to_bgr(ROAD_HSV), road_px, cv2.LINE_AA)  # asphalt
+        # fine speckle like the real mat's fabric texture
+        road_mask = np.zeros((h, w), np.uint8)
+        cv2.polylines(road_mask, [center], True, 255, road_px, cv2.LINE_AA)
+        noise = rng.normal(0, 6, (h, w, 1))
+        img = np.where(road_mask[..., None] > 0, np.clip(img + noise, 0, 255), img).astype(np.uint8)
+        # dashed white center line: 3 cm dash, 3 cm gap
+        dash_pts = max(1, int(0.03 / (self.length / len(self.points))))
+        for start in range(0, len(center), 2 * dash_pts):
+            seg = center[start:start + dash_pts]
+            if len(seg) > 1:
+                cv2.polylines(img, [seg], False, WHITE_BGR, line, cv2.LINE_AA)
+        self._texture = (img, px_per_m, (float(x_min), float(y_max)))
+        return self._texture
+
+    # ------------------------------------------------------------ constructors
+    @classmethod
+    def oval(cls, a: float = 0.8, b: float = 0.5, road_width: float = 0.11) -> "Track":
+        t = np.linspace(0, 2 * np.pi, 400, endpoint=False)
+        return cls(np.column_stack([a * np.cos(t), b * np.sin(t)]), road_width, "oval")
+
+    @classmethod
+    def stadium(cls, straight: float = 1.0, radius: float = 0.4, road_width: float = 0.11) -> "Track":
+        pts = []
+        for xc, start in ((straight / 2, -np.pi / 2), (-straight / 2, np.pi / 2)):
+            for t in np.linspace(start, start + np.pi, 100, endpoint=False):
+                pts.append((xc + radius * np.cos(t), radius * np.sin(t)))
+        return cls(np.array(pts), road_width, "stadium")
+
+    @classmethod
+    def from_polar(cls, harmonics, scale=(0.8, 0.55), road_width=0.11, name="polar") -> "Track":
+        t = np.linspace(0, 2 * np.pi, 600, endpoint=False)
+        r = np.ones_like(t)
+        for k, amp, phase in harmonics:
+            r += amp * np.cos(k * t + phase)
+        return cls(np.column_stack([scale[0] * r * np.cos(t), scale[1] * r * np.sin(t)]), road_width, name)
+
+    @classmethod
+    def bean(cls, road_width: float = 0.11) -> "Track":
+        return cls.from_polar([(2, 0.12, 0.0), (3, 0.10, 0.6)], (0.85, 0.6), road_width, "bean")
+
+    @classmethod
+    def random(cls, seed: int = 0, road_width: float = 0.11, min_radius: float = 0.25) -> "Track":
+        """A smooth random closed track whose tightest curve is still drivable."""
+        rng = np.random.default_rng(seed)
+        harmonics = [(k, rng.uniform(0.03, 0.14), rng.uniform(0, 2 * np.pi)) for k in (2, 3, 4)]
+        scale = (rng.uniform(0.75, 1.0), rng.uniform(0.5, 0.7))
+        for _ in range(20):  # soften until every curve is wide enough
+            track = cls.from_polar(harmonics, scale, road_width, f"random:{seed}")
+            if track.min_turn_radius() >= min_radius:
+                return track
+            harmonics = [(k, a * 0.8, p) for k, a, p in harmonics]
+        return track
+
+    @classmethod
+    def from_json(cls, path: str) -> "Track":
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return cls(np.array(data["points"]), data.get("road_width", 0.11), data.get("name", Path(path).stem))
+
+    def to_json(self, path: str) -> None:
+        data = {"name": self.name, "road_width": self.road_width, "points": self.points[::5].round(4).tolist()}
+        Path(path).write_text(json.dumps(data), encoding="utf-8")
+
+    @classmethod
+    def by_name(cls, name: str) -> "Track":
+        """Build a track from a short name, a ``random:<seed>`` spec or a JSON file path."""
+        if name.endswith(".json"):
+            return cls.from_json(name)
+        if name.startswith("random"):
+            seed = int(name.split(":", 1)[1]) if ":" in name else 0
+            return cls.random(seed)
+        presets = {"oval": cls.oval, "stadium": cls.stadium, "bean": cls.bean}
+        if name not in presets:
+            raise ValueError(f"unknown track '{name}', choose from {sorted(presets)} or random:<seed>")
+        return presets[name]()
