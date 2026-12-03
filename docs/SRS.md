@@ -15,7 +15,7 @@ The same software must also run on recorded FPV videos (offline evaluation) and 
 | Term | Meaning |
 |---|---|
 | FPV | First-Person View: the video from the car's own camera |
-| Wheel % | Steering command, −100 (full left) … +100 (full right) |
+| Wheel % | Steering command as shown in the HUD and CSV: 0 (full left) … 50 (straight) … 100 (full right). Internally the code uses the signed value 2·(Wheel % − 50), i.e. −100 … +100 |
 | Speed % | Throttle command, 0 (stop) … 100 (full forward). Negative values are not allowed |
 | Clean lap | A full lap during which the car's center never left the road |
 | Off-track event | The car's center moves from inside the road to outside it |
@@ -31,35 +31,36 @@ The same software must also run on recorded FPV videos (offline evaluation) and 
 | FR-1 | Read frames from a video file, the simulator, or the car's live RTSP stream through one `VideoSource` interface. | `test_data_logger.py::test_file_pipeline_is_frame_synchronised`, `test_integration_loop.py` |
 | FR-2 | Detect the lane center in each frame and report a near offset, a look-ahead offset and a confidence. | `test_lane_detector.py` |
 | FR-3 | Report "lane lost" when no road is visible, rather than guessing. | `test_lost_line_on_frame_without_road`, `test_black_frame_is_not_a_road` |
-| FR-4 | Compute Wheel % with a PID controller, clamped to [−100, 100], with a rate limit. | `test_pid_controller.py` |
+| FR-4 | Compute Wheel % with a PID controller, clamped to full lock (0–100 %), with a rate limit. No derivative kick when the lane is re-acquired. | `test_pid_controller.py`, `test_no_derivative_kick_when_the_lane_comes_back` |
 | FR-5 | Compute Speed % in [0, 100], slower in curves, and **never reverse**. | `test_never_reverses`, `test_speed_drops_in_curves_but_stays_in_range` |
 | FR-6 | On a lost lane, keep the last steering at low speed, then stop after a timeout. | `test_lost_lane_holds_steering_then_stops` |
 | FR-7 | Send commands to the real car using the starter-code UDP protocol (16 bytes, XOR checksum, 20 Hz heartbeat). | `test_rc_packet_protocol_matches_starter_code`, `test_rc_mapping_ranges_and_no_reverse` |
 | FR-8 | Always stop the car (stop + center) when the loop ends, including on errors and Ctrl+C. | `test_loop_always_stops_the_car_even_on_errors` |
-| FR-9 | Draw an overlay: the yellow detected center line plus the "Wheel: XX%" and "Speed: YY%" HUD. | `video-overlay` runs on the real videos (`docs/results_summary.md`) |
-| FR-10 | Record the original video, the overlay video and `log.csv` with header `time,frame,wheel,speed`, one row per frame, synchronised with the videos. | `test_data_logger.py` |
+| FR-9 | Draw an overlay: the yellow detected center line (curved with the road) plus the "Wheel: XX%" and "Speed: YY%" HUD. | `video-overlay` runs on the real videos (`docs/results_summary.md`) |
+| FR-10 | Record the original video, the overlay video and `log.csv` with header `time,frame,wheel,speed` (wheel 0–100, 50 = straight), one row per frame, synchronised with the videos. | `test_data_logger.py` |
 | FR-11 | Simulate the car (kinematic model), the FPV camera, lap counting, lap times and off-track events on configurable tracks (presets, random seeds, JSON files). | `test_simulator.py` |
 | FR-12 | Benchmark: run N scenarios headless and report laps, clean laps, best lap, off-track events/time, lateral error, latency and smoothness. | `main.py benchmark`, `test_integration_loop.py` |
 | FR-13 | Tuning: search the controller parameters automatically in simulation and save them to JSON for reuse. | `main.py tune` |
-| FR-14 | Provide one CLI with the modes `video-overlay`, `simulate`, `live`, `benchmark` and `tune`. | `README.md` quickstart |
+| FR-14 | Provide one CLI with the modes `video-overlay`, `simulate`, `live`, `benchmark`, `tune` and `calibrate`. | `README.md` quickstart |
+| FR-15 | Race-day calibration: tune the road HSV range and ROI with sliders on a video or the live stream, save it to JSON, and load it with `--vision-config`. | `test_vision_config_save_and_load`, `test_calibration_sliders_round_trip` |
 
 ## 5. Non-functional requirements
 | ID | Requirement | Target | Status |
 |---|---|---|---|
-| NFR-1 Real-time | Vision + control latency per frame | < 40 ms (one frame at 25 fps) | ~2.7 ms mean / 4.2 ms p95 on 1080p real video, ~0.8 ms in simulation |
+| NFR-1 Real-time | Vision + control latency per frame | < 40 ms (one frame at 25 fps) | ~4 ms mean / ≤ 6.7 ms p95 on 1080p real video, ~1 ms in simulation |
 | NFR-2 Freshness | Live mode always processes the newest frame (no growing buffer) | latest-frame reader thread | implemented |
 | NFR-3 Non-blocking I/O | Video encoding must not stall the control loop | background writer thread | implemented |
-| NFR-4 Safety | Car stops on exit, error, lost lane (after timeout) and stream loss | — | FR-6, FR-8 |
+| NFR-4 Safety | Car stops on exit, error, lost lane (after timeout) and stream loss; stopping twice is harmless | — | FR-6, FR-8, `test_rc_stop_can_be_called_twice` |
 | NFR-5 Simplicity (KISS) | Install with `pip install -r requirements.txt` (OpenCV, NumPy, pytest only); no GPU, no ML training data | ≤ 3 dependencies | 3 |
 | NFR-6 Modularity (OOP) | Every stage sits behind an abstract interface and is injected into the loop | 4 ABCs | implemented |
-| NFR-7 Testability | Headless automated tests cover every module | pytest | 47 tests |
+| NFR-7 Testability | Headless automated tests cover every module | pytest | 55 tests |
 | NFR-8 Portability | Windows / macOS / Linux, Python ≥ 3.9 | — | developed on Windows, Python 3.13 |
 | NFR-9 Reproducibility | Simulator runs and noise are deterministic for a given seed | — | `test_noise_is_reproducible_and_bounded` |
 
 ## 6. External interfaces
 * **Car video:** RTSP `rtsp://172.16.11.1/live/ch00_1` (1920×1080, ~25 fps).
 * **Car control:** UDP `172.16.11.1:23458`. Packet `ca 47 d5 00 00 00 00 00 66 SS TT 80 00 00 CC 99`,
-  where `SS` = steering (0x40 … 0x80 … 0xC0), `TT` = throttle (0x80 = stop, higher = forward),
+  where `SS` = steering (0x40 = Wheel 0 % … 0x80 = 50 % … 0xC0 = 100 %), `TT` = throttle (0x80 = stop, higher = forward),
   `CC` = SS ^ TT ^ byte 11.
 * **Files:** `.mp4` input and output (mp4v), `log.csv`, `benchmark.json/.csv`, `tuned_pid.json`.
 

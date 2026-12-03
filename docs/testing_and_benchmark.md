@@ -31,7 +31,7 @@ What *is* learned is a small set of parameters:
 | `off_track_time_s` | Total time spent off the road | Severity |
 | `mean_abs_lateral_error_m` | Mean distance from the road center | Precision |
 | `mean_latency_ms`, `p95_latency_ms` | Time from frame in to command out (vision + control) | Real-time budget: 40 ms at 25 fps |
-| `smoothness` | Mean absolute change of Wheel % per frame | Servo-friendly, stable driving |
+| `smoothness` | Mean absolute change of the steering per frame, on the internal ±100 scale (= 2 × the change in Wheel %) | Servo-friendly, stable driving |
 | `lost_frames` | Frames with no lane detected | Vision robustness |
 | `passed` | `laps ≥ 1 and best_lap < 60 s and off_track_events == 0` | The course pass bar |
 
@@ -44,16 +44,17 @@ Run everything with `python -m pytest` (about 1 minute, headless, no car or GPU 
 
 | Level | File | What is checked |
 |---|---|---|
-| Unit: vision | `tests/test_lane_detector.py` | Centered road → offset ≈ 0; the offset sign follows the road; the offset grows with the shift; points are in original-frame pixels; **lost line** (no road, black frame); **glare** on the road; **curves** seen ahead; < 40 ms per 1080p frame |
-| Unit: control | `tests/test_pid_controller.py` | Straight → max speed; steers toward the lane; **±100 % clamping**; speed drops in curves; **never reverses** (even with bad config); rate limit; lost lane → hold, then stop; low confidence = lost; closed-loop convergence on a toy plant; reset |
-| Unit: logging | `tests/test_data_logger.py` | **CSV header and format** `time,frame,wheel,speed`; videos and CSV have the same number of frames; the output video keeps the source FPS; file pipeline **time == frame / fps** |
+| Unit: vision | `tests/test_lane_detector.py` | Centered road → offset ≈ 0; the offset sign follows the road; the offset grows with the shift; points are in original-frame pixels; **lost line** (no road, black frame); **glare** on the road; **curves** seen ahead; the drawn center line bends with a curve; vision config JSON save/load; calibration sliders; < 40 ms per 1080p frame |
+| Unit: control | `tests/test_pid_controller.py` | Straight → max speed; steers toward the lane; **±100 % clamping**; speed drops in curves; **never reverses** (even with bad config); rate limit; lost lane → hold, then stop; **no derivative kick when the lane comes back**; integral decays while lost; Wheel % scale (50 = straight, 55 = a bit right); low confidence = lost; closed-loop convergence on a toy plant; reset |
+| Unit: logging | `tests/test_data_logger.py` | **CSV header and format** `time,frame,wheel,speed` (wheel 0–100, 50 = straight); videos and CSV have the same number of frames; the output video keeps the source FPS; file pipeline **time == frame / fps** |
 | Unit: simulator | `tests/test_simulator.py` | Tracks are closed and drivable; JSON round-trip; straight-line physics; + wheel = right turn; zero speed = no motion; **off-track detection** counted once; lap counting; driving backwards does not count laps; render geometry (wall above, navy asphalt below); noise reproducible and bounded |
-| Integration | `tests/test_integration_loop.py` | **Sim → Vision → PID → Actuator → Logger** headless: a clean lap < 60 s, robust to noise and glare, synchronised outputs, the car is always stopped on errors; RC packet protocol matches the starter code; byte mapping, inversion and no reverse |
+| Integration | `tests/test_integration_loop.py` | **Sim → Vision → PID → Actuator → Logger** headless: a clean lap < 60 s, robust to noise and glare, synchronised outputs, the car is always stopped on errors; RC packet protocol matches the starter code; byte mapping (Wheel 0/50/100 % → 0x40/0x80/0xC0), inversion and no reverse; `stop()` twice is safe |
 | System: real data | `python main.py video-overlay` on `videos/*.mp4` | Valid overlay and CSV on real footage, latency within budget (see `results_summary.md`) |
 | Acceptance: race day | `python main.py live` | ≥ 1 clean lap < 60 s with the real car |
 
 ### Edge cases explicitly covered
 * **Lost line:** no road, black frame, or low confidence → hold steering at crawl speed, stop after 0.6 s.
+  When the lane comes back, the derivative restarts from zero, so the steering does not jump.
 * **Glare:** bright, unsaturated blobs with asphalt on both sides are treated as road. Tested in unit tests and in the noisy benchmark.
 * **Curves:** look-ahead offset plus the near offset; speed is reduced with steering.
 * **Wrong run picked near the car** (dash or kerb splitting the road): tracking restarts from the next scanline.

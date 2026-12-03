@@ -1,4 +1,11 @@
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
 .pytest_cache/
-outputs/
+.venv/
+venv/
+
+# Large / generated files (videos are recreated by video-overlay / simulate / live)
+*.mp4
+*.avi
+all_code.txt

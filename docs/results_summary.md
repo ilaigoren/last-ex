@@ -1,20 +1,21 @@
 # Results summary
 
 Measured on a Windows 11 laptop (CPU only, Python 3.13, OpenCV 5.1) with the default configuration
-(`LaneDetectorConfig()` and the tuned `PIDConfig()`). Reproduce with the commands shown for each section.
+(`LaneDetectorConfig()` and the tuned `PIDConfig()`). Reproduce with the commands shown for each section. The benchmark numbers match
+`outputs/benchmark/benchmark.json`, `benchmark.csv` and `run.txt` from the same run.
 
 ## 1. Simulator benchmark: 60 s races (`python main.py benchmark`)
 
 | Scenario | Laps | Clean | Best lap | Off-track | Mean \|lateral\| | Latency mean / p95 | Smoothness | Pass |
 |---|---|---|---|---|---|---|---|---|
-| oval | 9 | 9 | 6.6 s | 0 | 0.4 cm | 0.8 / 1.1 ms | 3.85 | ✅ |
-| stadium | 8 | 8 | 7.1 s | 0 | 0.5 cm | 0.8 / 1.0 ms | 3.77 | ✅ |
-| bean | 7 | 7 | 7.7 s | 0 | 0.4 cm | 0.8 / 1.0 ms | 2.58 | ✅ |
-| random:1 | 7 | 7 | 7.8 s | 0 | 0.3 cm | 0.8 / 1.0 ms | 2.28 | ✅ |
-| random:2 | 9 | 9 | 6.6 s | 0 | 0.4 cm | 0.8 / 1.0 ms | 2.87 | ✅ |
-| random:3 | 8 | 8 | 7.1 s | 0 | 0.3 cm | 0.9 / 1.2 ms | 2.62 | ✅ |
-| oval + noise/glare | 9 | 9 | 6.6 s | 0 | 0.4 cm | 0.8 / 1.0 ms | 10.21 | ✅ |
-| random:4 + noise/glare | 7 | 7 | 7.5 s | 0 | 0.4 cm | 0.8 / 0.9 ms | 10.06 | ✅ |
+| oval | 9 | 9 | 6.6 s | 0 | 0.4 cm | 1.2 / 1.7 ms | 3.85 | ✅ |
+| stadium | 8 | 8 | 7.1 s | 0 | 0.5 cm | 0.9 / 1.1 ms | 3.77 | ✅ |
+| bean | 7 | 7 | 7.7 s | 0 | 0.4 cm | 0.9 / 1.1 ms | 2.58 | ✅ |
+| random:1 | 7 | 7 | 7.8 s | 0 | 0.3 cm | 0.9 / 1.1 ms | 2.28 | ✅ |
+| random:2 | 9 | 9 | 6.6 s | 0 | 0.4 cm | 0.9 / 1.1 ms | 2.87 | ✅ |
+| random:3 | 8 | 8 | 7.1 s | 0 | 0.3 cm | 0.9 / 1.1 ms | 2.62 | ✅ |
+| oval + noise/glare | 9 | 9 | 6.6 s | 0 | 0.4 cm | 0.9 / 1.0 ms | 10.21 | ✅ |
+| random:4 + noise/glare | 7 | 7 | 7.5 s | 0 | 0.4 cm | 0.9 / 1.2 ms | 10.06 | ✅ |
 
 **8/8 scenarios pass**, with 7–9 clean laps per minute and zero off-track events. The road is 11 cm wide,
 so the 0.3–0.5 cm mean error is under 10 % of the half-width. Camera noise doesn't cost laps, but the steering
@@ -33,16 +34,18 @@ means more laps. The derivative gain is what keeps faster driving stable.
 
 | Video | Frames | FPS | Lane found | Latency mean / p95 | Processing speed (incl. 2× 1080p encoding) | Outputs |
 |---|---|---|---|---|---|---|
-| `2026110811243200.mp4` → `outputs/video_1` | 893 | 25.02 | 93.3 % | 2.6 / 3.3 ms | 38.8 fps | original.mp4, overlay.mp4, log.csv |
-| `2026110811251900.mp4` → `outputs/video_2` | 712 | 24.96 | 93.1 % | 2.5 / 3.0 ms | 38.2 fps | ✓ |
-| `2026110811270800.mp4` → `outputs/video_3` | 736* | 24.81 | 93.5 % | 2.8 / 4.2 ms | 38.4 fps | ✓ |
+| `2026110811243200.mp4` → `outputs/video_1` | 893 | 25.02 | 93.3 % | 4.1 / 6.7 ms | 30.0 fps | original.mp4, overlay.mp4, log.csv |
+| `2026110811251900.mp4` → `outputs/video_2` | 712 | 24.96 | 93.1 % | 4.1 / 4.8 ms | 31.0 fps | ✓ |
+| `2026110811270800.mp4` → `outputs/video_3` | 736* | 24.81 | 93.5 % | 4.0 / 4.9 ms | 31.7 fps | ✓ |
 
 \* The file header says 739 frames, but only 736 can be decoded (container quirk). All 736 are processed and logged.
 
 Checks:
 * Both output videos keep the source resolution (1920×1080) and FPS, and have the **same frame count as the CSV**.
-* `log.csv` has the header `time,frame,wheel,speed`. `time = frame / fps` (synchronised with the video), Wheel stays within ±100 and Speed within 0…100.
-* Latency is about **15× below** the 40 ms frame budget at 25 fps.
+* `log.csv` has the header `time,frame,wheel,speed`. `time = frame / fps` (synchronised with the video), Wheel stays within 0…100 (50 = straight) and Speed within 0…100.
+* Latency is about **10× below** the 40 ms frame budget at 25 fps. The curved overlay fit adds only ~0.04 ms;
+  the detector alone measures ~3 ms per 1080p frame, and run-to-run machine load explains the rest.
+* The yellow line now bends with the road (a quadratic fit for drawing only; steering still uses the stable straight-line fit).
 * The ~7 % "lane lost" frames are mostly ones where the human driver pointed the car at a wall or off the mat.
   A few still show road at a sharp angle or across an intersection. In those frames the controller holds its
   last steering at crawl speed, as designed.
@@ -62,7 +65,7 @@ Recordings: `outputs/live/original.mp4`, `overlay.mp4`, `log.csv`.
 
 ## 4. Conclusions
 * A **classical CV pipeline** (HSV asphalt mask + scanline tracing + perspective width model) is accurate
-  and fast enough for this task. It needs no training data and no GPU, and runs in ~3 ms per 1080p frame.
+  and fast enough for this task. It needs no training data and no GPU, and runs in ~3–4 ms per 1080p frame.
 * **Calibrating on real footage mattered.** The first simulator guessed a road ~3× too wide relative to the
   camera height. Measuring the real road-width/height ratio (~2.2) fixed the detector's edge estimates
   and raised the real-video detection rate from ~85 % to ~93 %.
