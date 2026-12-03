@@ -34,21 +34,30 @@ means more laps. The derivative gain is what keeps faster driving stable.
 
 | Video | Frames | FPS | Lane found | Latency mean / p95 | Processing speed (incl. 2× 1080p encoding) | Outputs |
 |---|---|---|---|---|---|---|
-| `2026110811243200.mp4` → `outputs/video_1` | 893 | 25.02 | 93.3 % | 2.9 / 3.9 ms | 38.2 fps | original.mp4, overlay.mp4, log.csv |
-| `2026110811251900.mp4` → `outputs/video_2` | 712 | 24.96 | 93.1 % | 4.1 / 4.8 ms | 31.0 fps | ✓ |
-| `2026110811270800.mp4` → `outputs/video_3` | 736* | 24.81 | 93.5 % | 4.0 / 4.9 ms | 31.7 fps | ✓ |
+| `2026110811243200.mp4` → `outputs/video_1` | 893 | 25.02 | 93.3 % | 2.9 / 4.0 ms | 36.3 fps | original.mp4, overlay.mp4, log.csv |
+| `2026110811251900.mp4` → `outputs/video_2` | 712 | 24.96 | 93.1 % | 2.8 / 3.9 ms | 36.3 fps | ✓ |
+| `2026110811270800.mp4` → `outputs/video_3` | 736* | 24.81 | 93.5 % | 2.8 / 4.0 ms | 36.4 fps | ✓ |
 
 \* The file header says 739 frames, but only 736 can be decoded (container quirk). All 736 are processed and logged.
 
 Checks:
 * Both output videos keep the source resolution (1920×1080) and FPS, and have the **same frame count as the CSV**.
 * `log.csv` has the header `time,frame,wheel,speed`. `time = frame / fps` (synchronised with the video), Wheel stays within 0…100 (50 = straight) and Speed within 0…100.
-* Latency is about **10× below** the 40 ms frame budget at 25 fps. The curved overlay fit adds only ~0.04 ms;
-  the detector alone measures ~3 ms per 1080p frame, and run-to-run machine load explains the rest.
+* Latency is about **14× below** the 40 ms frame budget at 25 fps (~3 ms mean, ~4 ms p95).
 * The yellow line bends with the road (a quadratic fit for drawing only; steering still uses the stable straight-line fit)
-  and is smoothed over frames (EMA, α = 0.35, reset after > 3 lost frames). On video 1 this halves the
-  frame-to-frame movement of the drawn line (mean 105 → 54 px, p95 330 → 155 px at 1920 px width), while the
-  steering offsets, and therefore `log.csv`, are unchanged.
+  and is smoothed over frames: EMA with α = 0.22, a single-frame jump of more than 12 % of the width gets only
+  a quarter of that weight (a jump that persists is followed normally), and the smoothing resets after > 3 lost frames.
+  Frame-to-frame movement of the drawn line on video 1 (1920 px wide):
+
+  | Drawn line | Mean | p95 | Max |
+  |---|---|---|---|
+  | Raw fit | 105 px | 330 px | 1176 px |
+  | EMA α = 0.35 | 54 px | 155 px | 684 px |
+  | EMA α = 0.22 + outlier damping (current) | 38 px | 108 px | 479 px |
+
+* The HUD numbers show the average of the last 5 commands and refresh every 5 frames (5×/s), so they can be
+  read without pausing. "LANE LOST" still appears on the exact frame. Display only: the steering offsets and the
+  commands sent to the car and written to `log.csv` are exactly per-frame.
 * The ~7 % "lane lost" frames are mostly ones where the human driver pointed the car at a wall or off the mat.
   A few still show road at a sharp angle or across an intersection. In those frames the controller holds its
   last steering at crawl speed, as designed.
@@ -68,7 +77,7 @@ Recordings: `outputs/live/original.mp4`, `overlay.mp4`, `log.csv`.
 
 ## 4. Conclusions
 * A **classical CV pipeline** (HSV asphalt mask + scanline tracing + perspective width model) is accurate
-  and fast enough for this task. It needs no training data and no GPU, and runs in ~3–4 ms per 1080p frame.
+  and fast enough for this task. It needs no training data and no GPU, and runs in ~3 ms per 1080p frame.
 * **Calibrating on real footage mattered.** The first simulator guessed a road ~3× too wide relative to the
   camera height. Measuring the real road-width/height ratio (~2.2) fixed the detector's edge estimates
   and raised the real-video detection rate from ~85 % to ~93 %.

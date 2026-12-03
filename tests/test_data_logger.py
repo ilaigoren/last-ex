@@ -5,6 +5,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import pytest
 
 from src.actuators.actuators import MockActuator
 from src.control.pid_controller import PIDController
@@ -12,7 +13,7 @@ from src.engine.autonomous_loop import AutonomousLoop
 from src.io.data_logger import CSV_HEADER, DataLogger
 from src.io.overlay_renderer import OverlayRenderer
 from src.io.video_sources import FileVideoSource
-from src.models.data_models import ControlCommand, FramePacket
+from src.models.data_models import ControlCommand, DetectionResult, FramePacket
 from src.vision.cv_lane_detector import CVLaneDetector
 
 
@@ -79,3 +80,33 @@ def test_file_pipeline_is_frame_synchronised(out_dir, road_frame, tmp_path):
         assert abs(float(t) - int(frame) / 20.0) < 1e-3
         assert 0 <= float(wheel) <= 100 and 0 <= float(speed) <= 100
     assert frame_count(Path(out_dir) / "overlay.mp4") == 10
+
+
+def test_hud_numbers_refresh_slowly_but_lane_lost_shows_at_once():
+    """Display only: the HUD averages a short window and updates every N frames."""
+    renderer = OverlayRenderer(hud_refresh_frames=5)
+    frame = np.zeros((90, 160, 3), np.uint8)
+    seen = DetectionResult(found=True, confidence=1.0)
+    shown = []
+    for wheel_pct in (50, 60, 70, 80, 90, 100):
+        renderer.render(frame, seen, ControlCommand.from_wheel_percent(wheel_pct, 40))
+        shown.append(renderer.hud_values[0])
+    assert shown[:5] == [50.0] * 5                 # held for 5 frames
+    assert shown[5] == pytest.approx(80.0)         # then the mean of the last 5 (60..100)
+    lost = renderer.render(frame, DetectionResult.lost(), ControlCommand(0, 0))
+    normal = renderer.render(frame, seen, ControlCommand(0, 0))
+    assert not np.array_equal(lost, normal)        # "LANE LOST" text drawn immediately
+
+
+def test_hud_smoothing_does_not_touch_the_logged_commands(out_dir):
+    """log.csv keeps the exact per-frame command even though the HUD is smoothed."""
+    renderer = OverlayRenderer(hud_refresh_frames=5)
+    wheels = [10.0, 90.0, 30.0, 70.0]
+    with DataLogger(out_dir, fps=25, save_original=False, save_overlay=False) as logger:
+        for i, w in enumerate(wheels):
+            cmd = ControlCommand.from_wheel_percent(w, 50)
+            overlay = renderer.render(np.zeros((90, 160, 3), np.uint8), DetectionResult(found=True), cmd)
+            logger.log(FramePacket(overlay, i, i / 25), cmd, overlay)
+    rows = read_csv(Path(out_dir) / "log.csv")[1:]
+    assert [float(r[2]) for r in rows] == wheels
+

@@ -10,7 +10,7 @@
 | **Passing bar** | 1 full lap in < 60 s without leaving the track |
 | **Input** | Live FPV video (the real car over WiFi), a recorded video, or the built-in simulator |
 | **Output** | Steering `Wheel %` (0 = full left, **50 = straight**, 100 = full right) and throttle `Speed %` (0 … 100, never reverse) |
-| **Recorded** | Original video, overlay video (yellow center line + HUD), and `log.csv` (`time,frame,wheel,speed`) |
+| **Recorded** | Original video, overlay video (yellow center line + HUD), and `log.csv` (`time,frame,wheel,speed`, exact per-frame commands; the HUD shows a 5-frame average so it is readable) |
 
 ---
 
@@ -91,7 +91,7 @@ See [docs/results_summary.md](docs/results_summary.md) for the full tables.
 * **Simulator:** 8/8 benchmark scenarios pass, with **7–9 clean laps per minute** (best lap ~6.6 s) and zero
   off-track events, including camera noise and glare.
 * **Real videos:** the lane is found in ~93 % of frames, and the rest are mostly frames where the car faces a wall
-  or is off the mat. Vision + control take **~3–4 ms per 1080p frame**, against a 40 ms budget at 25 fps.
+  or is off the mat. Vision + control take **~3 ms per 1080p frame**, against a 40 ms budget at 25 fps.
 
 ## 📁 Project layout
 
@@ -105,7 +105,7 @@ src/io/                     video sources, overlay renderer, async data logger
 src/actuators/              Mock / Sim / real RC (UDP) actuators
 src/simulation/             tracks + FPV simulator
 src/engine/                 control loop + benchmark/tuning
-tests/                      57 unit + integration tests (pytest)
+tests/                      60 unit + integration tests (pytest)
 docs/                       SRS, simulator review, testing & benchmark, results
 videos/                     the real FPV course videos
 reference/my-car-control-master/   course starter code (car protocol reference)

@@ -112,17 +112,34 @@ def test_calibration_sliders_round_trip():
     assert new.roi_top == 0.6
 
 
+def _bottom_x(result):
+    return result.center_points[-1][0]
+
+
 def test_drawn_line_is_smoothed_but_offset_is_not(road_frame):
-    """The yellow line glides to a new position; the steering offset reacts at once."""
+    """A small, real move: the yellow line glides (alpha); the steering offset reacts at once."""
     det = CVLaneDetector()
-    left, right = road_frame(-0.3), road_frame(0.3)
-    first = det.detect(left)
-    jumped = det.detect(right)
-    fresh = CVLaneDetector().detect(right)
-    assert jumped.offset == pytest.approx(fresh.offset)  # PID input not smoothed
-    x_first, x_jumped, x_fresh = (r.center_points[-1][0] for r in (first, jumped, fresh))
-    moved = (x_jumped - x_first) / (x_fresh - x_first)
+    first = det.detect(road_frame(0.0))
+    moved_frame = road_frame(0.1)
+    smoothed = det.detect(moved_frame)
+    fresh = CVLaneDetector().detect(moved_frame)
+    assert smoothed.offset == pytest.approx(fresh.offset)  # PID input not smoothed
+    moved = (_bottom_x(smoothed) - _bottom_x(first)) / (_bottom_x(fresh) - _bottom_x(first))
     assert moved == pytest.approx(det.config.draw_smoothing_alpha, abs=0.05)
+
+
+def test_single_frame_jump_of_the_drawn_line_is_damped(road_frame):
+    """One far-off frame barely moves the line; if the jump persists, the line follows it."""
+    det = CVLaneDetector()
+    cfg = det.config
+    first = det.detect(road_frame(-0.3))
+    target = _bottom_x(CVLaneDetector().detect(road_frame(0.3)))
+    one = det.detect(road_frame(0.3))
+    step1 = (_bottom_x(one) - _bottom_x(first)) / (target - _bottom_x(first))
+    assert step1 == pytest.approx(cfg.draw_smoothing_alpha * cfg.draw_outlier_damping, abs=0.03)
+    two = det.detect(road_frame(0.3))
+    step2 = (_bottom_x(two) - _bottom_x(one)) / (target - _bottom_x(one))
+    assert step2 == pytest.approx(cfg.draw_smoothing_alpha, abs=0.05)
 
 
 def test_drawn_line_smoothing_resets_after_lane_lost(road_frame):

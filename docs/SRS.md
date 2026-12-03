@@ -47,13 +47,13 @@ The same software must also run on recorded FPV videos (offline evaluation) and 
 ## 5. Non-functional requirements
 | ID | Requirement | Target | Status |
 |---|---|---|---|
-| NFR-1 Real-time | Vision + control latency per frame | < 40 ms (one frame at 25 fps) | ~4 ms mean / ≤ 6.7 ms p95 on 1080p real video, ~1 ms in simulation |
+| NFR-1 Real-time | Vision + control latency per frame | < 40 ms (one frame at 25 fps) | ~2.8–2.9 ms mean / 4.0 ms p95 on 1080p real video, ~1 ms in simulation |
 | NFR-2 Freshness | Live mode always processes the newest frame (no growing buffer) | latest-frame reader thread | implemented |
 | NFR-3 Non-blocking I/O | Video encoding must not stall the control loop | background writer thread | implemented |
 | NFR-4 Safety | Car stops on exit, error, lost lane (after timeout) and stream loss; stopping twice is harmless | — | FR-6, FR-8, `test_rc_stop_can_be_called_twice` |
 | NFR-5 Simplicity (KISS) | Install with `pip install -r requirements.txt` (OpenCV, NumPy, pytest only); no GPU, no ML training data | ≤ 3 dependencies | 3 |
 | NFR-6 Modularity (OOP) | Every stage sits behind an abstract interface and is injected into the loop | 4 ABCs | implemented |
-| NFR-7 Testability | Headless automated tests cover every module | pytest | 57 tests |
+| NFR-7 Testability | Headless automated tests cover every module | pytest | 60 tests |
 | NFR-8 Portability | Windows / macOS / Linux, Python ≥ 3.9 | — | developed on Windows, Python 3.13 |
 | NFR-9 Reproducibility | Simulator runs and noise are deterministic for a given seed | — | `test_noise_is_reproducible_and_bounded` |
 
