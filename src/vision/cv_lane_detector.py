@@ -62,8 +62,13 @@ class LaneDetectorConfig:
     width_learning_rate: float = 0.1
     # The drawn yellow line only (steering offsets are NOT smoothed, so the PID stays
     # responsive): exponential moving average over frames, weight of the newest frame.
-    draw_smoothing_alpha: float = 0.35
+    draw_smoothing_alpha: float = 0.22
     draw_reset_after_lost: int = 3    # forget the smoothed line after this many lost frames
+    # A drawn line that suddenly lands this far away (mean shift, fraction of the width)
+    # for ONE frame is probably a detection glitch: it gets only draw_outlier_damping of
+    # the normal weight. If the jump is still there next frame, it is real and is followed.
+    draw_outlier_fraction: float = 0.12
+    draw_outlier_damping: float = 0.25
 
     # --------------------------------------------------- save / load (calibrate mode)
     def save(self, path: str) -> None:
@@ -90,6 +95,7 @@ class CVLaneDetector(LaneDetector):
         self._last_bottom_x: Optional[float] = None  # in normalised [0, 1] image coords
         self._draw_state: Optional[np.ndarray] = None  # smoothed [a, b, c, y_lo, y_hi] of the drawn line
         self._lost_frames = 0
+        self._jump_frames = 0  # consecutive frames whose drawn line jumped far
         kw, kh = self.config.close_kernel
         self._kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (kw, kh))
         self._open_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
@@ -100,6 +106,7 @@ class CVLaneDetector(LaneDetector):
         self._last_bottom_x = None
         self._draw_state = None
         self._lost_frames = 0
+        self._jump_frames = 0
 
     # ------------------------------------------------------------------ public
     def road_mask(self, frame: np.ndarray) -> Tuple[np.ndarray, int]:
@@ -176,7 +183,7 @@ class CVLaneDetector(LaneDetector):
         weights = np.array([c[2] for c in centers])
         draw_coeffs = (np.polyfit(ys, xs, 2, w=weights) if len(centers) >= 4
                        else np.concatenate(([0.0], coeffs)))  # a straight line as a quadratic
-        a, b, c, y_lo_s, y_hi_s = self._smooth_drawn_line(np.array([*draw_coeffs, y_lo, y_hi]))
+        a, b, c, y_lo_s, y_hi_s = self._smooth_drawn_line(np.array([*draw_coeffs, y_lo, y_hi]), w)
         y_draw = np.linspace(y_lo_s, y_hi_s, 16)
         x_draw = np.clip(np.polyval((a, b, c), y_draw), 0, w - 1)
         points = tuple(
@@ -198,14 +205,26 @@ class CVLaneDetector(LaneDetector):
             self._draw_state = None  # the road may look completely different when it comes back
         return DetectionResult.lost(roi_top_px)
 
-    def _smooth_drawn_line(self, state: np.ndarray) -> np.ndarray:
-        """EMA of the drawn curve (coefficients + row range) so the yellow line glides."""
+    def _smooth_drawn_line(self, state: np.ndarray, width: int) -> np.ndarray:
+        """EMA of the drawn curve (coefficients + row range) so the yellow line glides.
+
+        Display only: the steering offsets never go through here.
+        """
+        cfg = self.config
         self._lost_frames = 0
-        alpha = self.config.draw_smoothing_alpha
         if self._draw_state is None:
             self._draw_state = state
+            return self._draw_state
+        rows = np.linspace(self._draw_state[3], self._draw_state[4], 8)
+        shift = np.abs(np.polyval(state[:3], rows) - np.polyval(self._draw_state[:3], rows)).mean()
+        alpha = cfg.draw_smoothing_alpha
+        if shift > cfg.draw_outlier_fraction * width:
+            self._jump_frames += 1
+            if self._jump_frames == 1:  # a single-frame jump: barely move
+                alpha *= cfg.draw_outlier_damping
         else:
-            self._draw_state = alpha * state + (1 - alpha) * self._draw_state
+            self._jump_frames = 0
+        self._draw_state = alpha * state + (1 - alpha) * self._draw_state
         return self._draw_state
 
     @staticmethod
