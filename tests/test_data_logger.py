@@ -110,3 +110,18 @@ def test_hud_smoothing_does_not_touch_the_logged_commands(out_dir):
     rows = read_csv(Path(out_dir) / "log.csv")[1:]
     assert [float(r[2]) for r in rows] == wheels
 
+
+
+def test_steering_arrow_is_smoothed_but_not_the_command():
+    """The arrow angle follows an EMA of the wheel; the command object is never changed."""
+    renderer = OverlayRenderer(arrow_smoothing_alpha=0.2)
+    frame = np.zeros((90, 160, 3), np.uint8)
+    seen = DetectionResult(found=True, confidence=1.0)
+    renderer.render(frame, seen, ControlCommand(wheel=0.0, speed=40))
+    assert renderer.arrow_wheel == 0.0
+    cmd = ControlCommand(wheel=100.0, speed=40)
+    renderer.render(frame, seen, cmd)
+    assert renderer.arrow_wheel == pytest.approx(20.0)   # glides 20 % of the way
+    renderer.render(frame, seen, cmd)
+    assert renderer.arrow_wheel == pytest.approx(36.0)
+    assert cmd.wheel == 100.0

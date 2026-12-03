@@ -4,6 +4,9 @@ The HUD numbers are for people: at 25 fps they would flicker too fast to read,
 so the renderer shows the average of the last ``hud_refresh_frames`` commands
 and updates the text only that often. This is display only: the commands sent
 to the car and written to log.csv are untouched. "LANE LOST" appears at once.
+
+The green steering arrow is smoothed the same way (display only): its angle is an
+exponential moving average of the commanded wheel, so it glides instead of twitching.
 """
 
 from __future__ import annotations
@@ -25,8 +28,11 @@ GREEN = (60, 200, 60)
 class OverlayRenderer:
     """Turns (frame, detection, command) into the annotated overlay frame."""
 
-    def __init__(self, show_roi: bool = True, hud_refresh_frames: int = 5) -> None:
+    def __init__(self, show_roi: bool = True, hud_refresh_frames: int = 5,
+                 arrow_smoothing_alpha: float = 0.20) -> None:
         self.show_roi = show_roi
+        self.arrow_smoothing_alpha = float(np.clip(arrow_smoothing_alpha, 0.01, 1.0))
+        self.arrow_wheel: Optional[float] = None  # smoothed wheel (-100..100) the arrow shows
         self.hud_refresh_frames = max(1, hud_refresh_frames)
         self._recent: deque = deque(maxlen=self.hud_refresh_frames)  # (wheel %, speed %)
         self._frames = 0
@@ -41,6 +47,15 @@ class OverlayRenderer:
         self._frames += 1
         return self.hud_values
 
+    def _update_arrow(self, command: ControlCommand) -> float:
+        """EMA of the wheel for the arrow angle; the command itself is never changed."""
+        if self.arrow_wheel is None:
+            self.arrow_wheel = float(command.wheel)
+        else:
+            a = self.arrow_smoothing_alpha
+            self.arrow_wheel = a * float(command.wheel) + (1 - a) * self.arrow_wheel
+        return self.arrow_wheel
+
     def render(self, frame: np.ndarray, detection: DetectionResult,
                command: ControlCommand) -> np.ndarray:
         out = frame.copy()
@@ -51,13 +66,14 @@ class OverlayRenderer:
         if self.show_roi and detection.roi_top > 0:
             cv2.line(out, (0, detection.roi_top), (w, detection.roi_top), (200, 200, 200), max(1, thick // 3))
 
-        if detection.found and len(detection.center_points) >= 2:
+        # Drawn also for a few frames after the lane is lost (the detector holds the last line).
+        if len(detection.center_points) >= 2:
             pts = np.array(detection.center_points, np.int32).reshape(-1, 1, 2)
             cv2.polylines(out, [pts], False, YELLOW, thick * 2, cv2.LINE_AA)
 
         # Heading arrow: where the car is being steered.
         base = (w // 2, h - int(10 * s))
-        angle = np.radians(command.wheel * 0.45)  # +-45 deg at full lock
+        angle = np.radians(self._update_arrow(command) * 0.45)  # +-45 deg at full lock
         tip = (int(base[0] + np.sin(angle) * 70 * s), int(base[1] - np.cos(angle) * 70 * s))
         cv2.arrowedLine(out, base, tip, GREEN, thick, cv2.LINE_AA, tipLength=0.25)
 

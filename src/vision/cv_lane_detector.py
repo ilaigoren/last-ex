@@ -62,7 +62,14 @@ class LaneDetectorConfig:
     width_learning_rate: float = 0.1
     # The drawn yellow line only (steering offsets are NOT smoothed, so the PID stays
     # responsive): exponential moving average over frames, weight of the newest frame.
-    draw_smoothing_alpha: float = 0.22
+    draw_smoothing_alpha: float = 0.18
+    # Each drawn point may move at most this fraction of the image width per frame, so
+    # a glitch frame (glare, intersection, the quadratic snapping) cannot snap the line.
+    draw_max_step_fraction: float = 0.012
+    draw_n_points: int = 16
+    # When the lane drops out for a frame or two, keep drawing the last line this many
+    # frames (the frame is still reported as lost: found=False, the PID sees no line).
+    draw_hold_frames: int = 3
     draw_reset_after_lost: int = 3    # forget the smoothed line after this many lost frames
     # A drawn line that suddenly lands this far away (mean shift, fraction of the width)
     # for ONE frame is probably a detection glitch: it gets only draw_outlier_damping of
@@ -96,6 +103,9 @@ class CVLaneDetector(LaneDetector):
         self._draw_state: Optional[np.ndarray] = None  # smoothed [a, b, c, y_lo, y_hi] of the drawn line
         self._lost_frames = 0
         self._jump_frames = 0  # consecutive frames whose drawn line jumped far
+        self._drawn: Optional[np.ndarray] = None  # last drawn points (x, y), process resolution
+        self._drawn_scale = 1.0
+        self._drawn_y0 = 0
         kw, kh = self.config.close_kernel
         self._kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (kw, kh))
         self._open_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
@@ -105,6 +115,7 @@ class CVLaneDetector(LaneDetector):
         self._width_slope = self.config.width_slope
         self._last_bottom_x = None
         self._draw_state = None
+        self._drawn = None
         self._lost_frames = 0
         self._jump_frames = 0
 
@@ -184,11 +195,9 @@ class CVLaneDetector(LaneDetector):
         draw_coeffs = (np.polyfit(ys, xs, 2, w=weights) if len(centers) >= 4
                        else np.concatenate(([0.0], coeffs)))  # a straight line as a quadratic
         a, b, c, y_lo_s, y_hi_s = self._smooth_drawn_line(np.array([*draw_coeffs, y_lo, y_hi]), w)
-        y_draw = np.linspace(y_lo_s, y_hi_s, 16)
+        y_draw = np.linspace(y_lo_s, y_hi_s, cfg.draw_n_points)
         x_draw = np.clip(np.polyval((a, b, c), y_draw), 0, w - 1)
-        points = tuple(
-            (int(round(x * scale)), int(round((y + y0) * scale))) for x, y in zip(x_draw, y_draw)
-        )
+        points = self._rate_limited_points(np.column_stack((x_draw, y_draw)), w, scale, y0)
         return DetectionResult(
             found=True,
             offset=(near_x - half) / half,
@@ -203,7 +212,25 @@ class CVLaneDetector(LaneDetector):
         self._lost_frames += 1
         if self._lost_frames > self.config.draw_reset_after_lost:
             self._draw_state = None  # the road may look completely different when it comes back
-        return DetectionResult.lost(roi_top_px)
+            self._drawn = None
+        held: Tuple[Tuple[int, int], ...] = ()
+        if self._drawn is not None and self._lost_frames <= self.config.draw_hold_frames:
+            held = self._to_frame_points(self._drawn, self._drawn_scale, self._drawn_y0)
+        # found=False and zero offsets as before: the held points are for drawing only.
+        return DetectionResult(found=False, center_points=held, roi_top=roi_top_px)
+
+    def _rate_limited_points(self, pts: np.ndarray, width: int, scale: float,
+                             y0: int) -> Tuple[Tuple[int, int], ...]:
+        """Clamp how far each drawn point may move since the previous frame (display only)."""
+        if self._drawn is not None and self._drawn.shape == pts.shape:
+            step = self.config.draw_max_step_fraction * width
+            pts = self._drawn + np.clip(pts - self._drawn, -step, step)
+        self._drawn, self._drawn_scale, self._drawn_y0 = pts, scale, y0
+        return self._to_frame_points(pts, scale, y0)
+
+    @staticmethod
+    def _to_frame_points(pts: np.ndarray, scale: float, y0: int) -> Tuple[Tuple[int, int], ...]:
+        return tuple((int(round(x * scale)), int(round((y + y0) * scale))) for x, y in pts)
 
     def _smooth_drawn_line(self, state: np.ndarray, width: int) -> np.ndarray:
         """EMA of the drawn curve (coefficients + row range) so the yellow line glides.

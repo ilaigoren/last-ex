@@ -45,15 +45,21 @@ Checks:
 * `log.csv` has the header `time,frame,wheel,speed`. `time = frame / fps` (synchronised with the video), Wheel stays within 0…100 (50 = straight) and Speed within 0…100.
 * Latency is about **14× below** the 40 ms frame budget at 25 fps (~3 ms mean, ~4 ms p95).
 * The yellow line bends with the road (a quadratic fit for drawing only; steering still uses the stable straight-line fit)
-  and is smoothed over frames: EMA with α = 0.22, a single-frame jump of more than 12 % of the width gets only
-  a quarter of that weight (a jump that persists is followed normally), and the smoothing resets after > 3 lost frames.
-  Frame-to-frame movement of the drawn line on video 1 (1920 px wide):
+  and is smoothed over frames: EMA with α = 0.18, a single-frame jump of more than 12 % of the width gets only
+  a quarter of that weight (a jump that persists is followed normally), and every drawn point may move at most
+  1.2 % of the width per frame (≈ 23 px at 1920 px), so a glitch frame cannot snap the line. When the lane drops
+  out, the last line stays on screen for up to 3 frames (the frame is still reported as lost to the PID), and the
+  smoothing resets after > 3 lost frames. Display only: `offset` / `lookahead_offset` are not smoothed.
+  Frame-to-frame movement of the drawn line on video 1 (1920 px wide, mean |Δx| over the drawn points):
 
   | Drawn line | Mean | p95 | Max |
   |---|---|---|---|
   | Raw fit | 105 px | 330 px | 1176 px |
   | EMA α = 0.35 | 54 px | 155 px | 684 px |
-  | EMA α = 0.22 + outlier damping (current) | 38 px | 108 px | 479 px |
+  | EMA α = 0.22 + outlier damping | 38 px | 108 px | 479 px |
+  | EMA α = 0.18 + outlier damping + 1.2 %/frame step cap (current) | 16 px | 23 px | 23 px |
+
+* The green steering arrow shows an EMA (α = 0.20) of the commanded wheel, so it glides instead of twitching.
 
 * The HUD numbers show the average of the last 5 commands and refresh every 5 frames (5×/s), so they can be
   read without pausing. "LANE LOST" still appears on the exact frame. Display only: the steering offsets and the
