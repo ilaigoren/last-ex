@@ -1,6 +1,15 @@
-"""Draws the detected yellow center line and the Wheel/Speed HUD on a frame."""
+"""Draws the detected yellow center line and the Wheel/Speed HUD on a frame.
+
+The HUD numbers are for people: at 25 fps they would flicker too fast to read,
+so the renderer shows the average of the last ``hud_refresh_frames`` commands
+and updates the text only that often. This is display only: the commands sent
+to the car and written to log.csv are untouched. "LANE LOST" appears at once.
+"""
 
 from __future__ import annotations
+
+from collections import deque
+from typing import Optional, Tuple
 
 import cv2
 import numpy as np
@@ -16,8 +25,21 @@ GREEN = (60, 200, 60)
 class OverlayRenderer:
     """Turns (frame, detection, command) into the annotated overlay frame."""
 
-    def __init__(self, show_roi: bool = True) -> None:
+    def __init__(self, show_roi: bool = True, hud_refresh_frames: int = 5) -> None:
         self.show_roi = show_roi
+        self.hud_refresh_frames = max(1, hud_refresh_frames)
+        self._recent: deque = deque(maxlen=self.hud_refresh_frames)  # (wheel %, speed %)
+        self._frames = 0
+        self.hud_values: Optional[Tuple[float, float]] = None  # what the HUD shows now
+
+    def _update_hud(self, command: ControlCommand) -> Tuple[float, float]:
+        """Short-window average, refreshed every ``hud_refresh_frames`` frames."""
+        self._recent.append((command.wheel_percent, command.speed))
+        if self.hud_values is None or self._frames % self.hud_refresh_frames == 0:
+            wheels, speeds = zip(*self._recent)
+            self.hud_values = (sum(wheels) / len(wheels), sum(speeds) / len(speeds))
+        self._frames += 1
+        return self.hud_values
 
     def render(self, frame: np.ndarray, detection: DetectionResult,
                command: ControlCommand) -> np.ndarray:
@@ -41,7 +63,8 @@ class OverlayRenderer:
 
         # HUD box
         font, scale = cv2.FONT_HERSHEY_SIMPLEX, 0.8 * s
-        lines = [f"Wheel: {command.wheel_percent:.0f}%", f"Speed: {command.speed:.0f}%"]
+        wheel_pct, speed = self._update_hud(command)
+        lines = [f"Wheel: {wheel_pct:.0f}%", f"Speed: {speed:.0f}%"]
         if not detection.found:
             lines.append("LANE LOST")
         line_h = int(34 * s)
