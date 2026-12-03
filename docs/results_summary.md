@@ -45,9 +45,9 @@ Checks:
 * `log.csv` has the header `time,frame,wheel,speed`. `time = frame / fps` (synchronised with the video), Wheel stays within 0…100 (50 = straight) and Speed within 0…100.
 * Latency is about **14× below** the 40 ms frame budget at 25 fps (~3 ms mean, ~4 ms p95).
 * The yellow line bends with the road (a quadratic fit for drawing only; steering still uses the stable straight-line fit)
-  and is smoothed over frames: EMA with α = 0.18, a single-frame jump of more than 12 % of the width gets only
-  a quarter of that weight (a jump that persists is followed normally), and every drawn point may move at most
-  1.2 % of the width per frame (≈ 23 px at 1920 px), so a glitch frame cannot snap the line. When the lane drops
+  and is smoothed over frames: an EMA with α = 0.35 on the curve's polynomial coefficients (so the whole curve
+  moves rigidly and stays locked to the road), and a single-frame jump of more than 12 % of the width gets only
+  a quarter of that weight (a jump that persists is followed normally). When the lane drops
   out, the last line stays on screen for up to 3 frames (the frame is still reported as lost to the PID), and the
   smoothing resets after > 3 lost frames. Display only: `offset` / `lookahead_offset` are not smoothed.
   Frame-to-frame movement of the drawn line on video 1 (1920 px wide, mean |Δx| over the drawn points):
@@ -57,7 +57,12 @@ Checks:
   | Raw fit | 105 px | 330 px | 1176 px |
   | EMA α = 0.35 | 54 px | 155 px | 684 px |
   | EMA α = 0.22 + outlier damping | 38 px | 108 px | 479 px |
-  | EMA α = 0.18 + outlier damping + 1.2 %/frame step cap (current) | 16 px | 23 px | 23 px |
+  | EMA α = 0.18 + outlier damping + 1.2 %/frame per-point step cap | 16 px | 23 px | 23 px |
+  | EMA α = 0.35 on coefficients + outlier damping (current) | 50 px | 153 px | 676 px |
+
+  The per-point step cap gave the smallest numbers but made the line lag and snake in turns (the points could
+  not keep up with the road and moved independently), so it was removed: the current line moves more per frame
+  because it follows the road.
 
 * The green steering arrow shows an EMA (α = 0.20) of the commanded wheel, so it glides instead of twitching.
 

@@ -112,20 +112,17 @@ def test_calibration_sliders_round_trip():
     assert new.roi_top == 0.6
 
 
-_NO_CLAMP = LaneDetectorConfig(draw_max_step_fraction=1.0)
-
-
 def _bottom_x(result):
     return result.center_points[-1][0]
 
 
 def test_drawn_line_is_smoothed_but_offset_is_not(road_frame):
     """A small, real move: the yellow line glides (alpha); the steering offset reacts at once."""
-    det = CVLaneDetector(_NO_CLAMP)  # look at the EMA alone, without the per-frame step cap
+    det = CVLaneDetector()
     first = det.detect(road_frame(0.0))
     moved_frame = road_frame(0.1)
     smoothed = det.detect(moved_frame)
-    fresh = CVLaneDetector(_NO_CLAMP).detect(moved_frame)
+    fresh = CVLaneDetector().detect(moved_frame)
     assert smoothed.offset == pytest.approx(fresh.offset)  # PID input not smoothed
     moved = (_bottom_x(smoothed) - _bottom_x(first)) / (_bottom_x(fresh) - _bottom_x(first))
     assert moved == pytest.approx(det.config.draw_smoothing_alpha, abs=0.05)
@@ -133,7 +130,7 @@ def test_drawn_line_is_smoothed_but_offset_is_not(road_frame):
 
 def test_single_frame_jump_of_the_drawn_line_is_damped(road_frame):
     """One far-off frame barely moves the line; if the jump persists, the line follows it."""
-    det = CVLaneDetector(_NO_CLAMP)
+    det = CVLaneDetector()
     cfg = det.config
     first = det.detect(road_frame(-0.3))
     target = _bottom_x(CVLaneDetector().detect(road_frame(0.3)))
@@ -153,18 +150,6 @@ def test_drawn_line_smoothing_resets_after_lane_lost(road_frame):
         assert not det.detect(blank).found
     right = road_frame(0.3)
     assert det.detect(right).center_points == CVLaneDetector().detect(right).center_points
-
-
-def test_drawn_points_move_at_most_the_step_cap_per_frame(road_frame):
-    """A sudden far-away detection cannot snap the yellow line; the PID offset still jumps."""
-    det = CVLaneDetector()
-    cap_px = det.config.draw_max_step_fraction * 640  # road_frame is 640 px wide
-    first = det.detect(road_frame(-0.4))
-    jumped = det.detect(road_frame(0.4))
-    fresh = CVLaneDetector().detect(road_frame(0.4))
-    assert jumped.offset == pytest.approx(fresh.offset)  # steering input untouched
-    for (x0, y0), (x1, y1) in zip(first.center_points, jumped.center_points):
-        assert abs(x1 - x0) <= cap_px + 1 and abs(y1 - y0) <= cap_px + 1
 
 
 def test_drawn_line_is_held_for_a_few_lost_frames(road_frame):
