@@ -15,12 +15,15 @@ How the detector works (simple on purpose):
      find the run of road pixels that continues the run below it, and take its
      middle as the lane center. If only one road edge is visible we estimate
      the other edge from the expected road width at that row (perspective).
-  5. Fit a smooth curve through the centers and report a near and a far offset.
+  5. Fit a straight line through the centers for the near and far offsets
+     (stable steering), and a gentle curve for the drawn yellow center line.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
 from typing import List, Optional, Tuple
 
 import cv2
@@ -57,6 +60,21 @@ class LaneDetectorConfig:
     # road edges are visible.
     width_slope: float = 2.2
     width_learning_rate: float = 0.1
+
+    # --------------------------------------------------- save / load (calibrate mode)
+    def save(self, path: str) -> None:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: Optional[str]) -> "LaneDetectorConfig":
+        """Config from a JSON file (e.g. made by ``main.py calibrate``), else defaults."""
+        if not path:
+            return cls()
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        known = {f.name for f in fields(cls)}
+        values = {k: tuple(v) if isinstance(v, list) else v for k, v in data.items() if k in known}
+        return cls(**values)
 
 
 class CVLaneDetector(LaneDetector):
@@ -134,7 +152,7 @@ class CVLaneDetector(LaneDetector):
         ys = np.array([c[1] for c in centers])
         # A weighted straight line is plenty for steering and never produces wild
         # curves at the far end. Rows that saw both road edges count the most.
-        coeffs = np.polyfit(ys, xs, 1, w=np.array([c[2] for c in centers]))
+        coeffs = np.polyfit(ys, xs, 1, w=np.array([c[2] for c in centers]))  # for steering
         # Only interpolate inside the rows we actually measured: extrapolating a
         # far-away curve down to the car's nose would exaggerate the error.
         y_lo, y_hi = float(ys.min()), float(ys.max())
@@ -145,8 +163,12 @@ class CVLaneDetector(LaneDetector):
         far_x = float(np.clip(np.polyval(coeffs, y_far), 0, w - 1))
         self._last_bottom_x = float(np.clip(xs[0], 0, w - 1)) / w
 
-        y_draw = np.linspace(y_lo, y_hi, 12)
-        x_draw = np.clip(np.polyval(coeffs, y_draw), 0, w - 1)
+        # The drawn yellow line may bend with the road: a weighted quadratic through
+        # the measured centers, drawn only between the measured rows (no extrapolation).
+        weights = np.array([c[2] for c in centers])
+        draw_coeffs = np.polyfit(ys, xs, 2, w=weights) if len(centers) >= 4 else coeffs
+        y_draw = np.linspace(y_lo, y_hi, 16)
+        x_draw = np.clip(np.polyval(draw_coeffs, y_draw), 0, w - 1)
         points = tuple(
             (int(round(x * scale)), int(round((y + y0) * scale))) for x, y in zip(x_draw, y_draw)
         )

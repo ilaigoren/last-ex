@@ -5,6 +5,7 @@
     python main.py benchmark
     python main.py tune --trials 20
     python main.py live --max-throttle 0x8C          # the real car (start gently!)
+    python main.py calibrate --input videos/2026110811243200.mp4   # race-day colour tuning
 
 Run ``python main.py <mode> --help`` for all options of a mode.
 """
@@ -15,6 +16,7 @@ import argparse
 import json
 import sys
 from dataclasses import asdict, fields
+from functools import partial
 from pathlib import Path
 
 from src.actuators.actuators import MockActuator, RCActuator, RCConfig, SimActuator
@@ -25,7 +27,8 @@ from src.engine.benchmark import (DEFAULT_SCENARIOS, TABLE_HEADER, Scenario, for
 from src.io.data_logger import DataLogger
 from src.io.overlay_renderer import OverlayRenderer
 from src.io.video_sources import DEFAULT_RTSP_URL, FileVideoSource, LiveStreamVideoSource, SimVideoSource
-from src.vision.cv_lane_detector import CVLaneDetector
+from src.vision.calibrator import VisionCalibrator
+from src.vision.cv_lane_detector import CVLaneDetector, LaneDetectorConfig
 
 
 def load_pid(path: str | None) -> PIDConfig:
@@ -50,7 +53,8 @@ def cmd_video_overlay(args: argparse.Namespace) -> None:
     source = FileVideoSource(args.input, max_frames=args.max_frames)
     out_dir = args.out or str(Path("outputs") / Path(args.input).stem)
     logger = DataLogger(out_dir, fps=source.get_fps(), video_scale=args.video_scale)
-    loop = AutonomousLoop(source, CVLaneDetector(), PIDController(load_pid(args.pid)), MockActuator(),
+    detector = CVLaneDetector(LaneDetectorConfig.load(args.vision_config))
+    loop = AutonomousLoop(source, detector, PIDController(load_pid(args.pid)), MockActuator(),
                           OverlayRenderer(), logger, display=args.display)
     print(f"processing {args.input} ({source.frame_count()} frames @ {source.get_fps():.2f} fps) ...")
     stats = loop.run()
@@ -82,13 +86,25 @@ def cmd_live(args: argparse.Namespace) -> None:
     logger = None if args.no_record else DataLogger(out_dir, fps=source.get_fps(),
                                                      video_scale=args.video_scale)
     print("Driving autonomously. Press Q in the video window (or Ctrl+C) to STOP the car.")
-    loop = AutonomousLoop(source, CVLaneDetector(), PIDController(load_pid(args.pid)), actuator,
+    detector = CVLaneDetector(LaneDetectorConfig.load(args.vision_config))
+    loop = AutonomousLoop(source, detector, PIDController(load_pid(args.pid)), actuator,
                           OverlayRenderer(), logger, display=not args.headless)
     try:
         stats = loop.run(max_frames=args.max_frames)
     except KeyboardInterrupt:
         stats = loop.stats  # loop.run() already stopped the car in its finally-block
     print_summary(stats, out_dir if logger else None, source.get_fps())
+
+
+def cmd_calibrate(args: argparse.Namespace) -> None:
+    # A factory, not a source: a video file is reopened each time it ends, so it loops.
+    if args.input:
+        open_source = partial(FileVideoSource, args.input)
+    else:
+        open_source = partial(LiveStreamVideoSource, args.url or DEFAULT_RTSP_URL)
+    start = LaneDetectorConfig.load(args.vision_config)
+    print("Move the sliders until only the road is white in the mask. S = save, SPACE = pause, Q = quit.")
+    VisionCalibrator(open_source, args.save, start).run()
 
 
 def cmd_benchmark(args: argparse.Namespace) -> None:
@@ -123,6 +139,7 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--video-scale", type=float, default=1.0, help="scale saved videos, e.g. 0.5")
     v.add_argument("--display", action="store_true", help="show the overlay while processing")
     v.add_argument("--pid", help="JSON file with PID settings (from 'tune')")
+    v.add_argument("--vision-config", help="JSON file with detector settings (from 'calibrate')")
     v.set_defaults(func=cmd_video_overlay)
 
     s = sub.add_parser("simulate", help="drive the simulated car")
@@ -150,7 +167,15 @@ def build_parser() -> argparse.ArgumentParser:
     lv.add_argument("--video-scale", type=float, default=0.5,
                     help="scale of recorded videos (smaller = less CPU while driving)")
     lv.add_argument("--pid")
+    lv.add_argument("--vision-config", help="JSON file with detector settings (from 'calibrate')")
     lv.set_defaults(func=cmd_live)
+
+    c = sub.add_parser("calibrate", help="tune the road colours / ROI with sliders (race day)")
+    c.add_argument("--input", help="video file to calibrate on (looped)")
+    c.add_argument("--url", help=f"live stream to calibrate on (default {DEFAULT_RTSP_URL})")
+    c.add_argument("--vision-config", help="start from this JSON instead of the defaults")
+    c.add_argument("--save", default="outputs/calibrated_vision.json")
+    c.set_defaults(func=cmd_calibrate)
 
     b = sub.add_parser("benchmark", help="race the simulator on several tracks and report metrics")
     b.add_argument("--tracks", help="comma separated, e.g. oval,bean,random:7 (default: standard set)")
