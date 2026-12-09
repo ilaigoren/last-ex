@@ -91,6 +91,11 @@ class LaneDetectorConfig:
     # road edges are visible.
     width_slope: float = 2.2
     width_learning_rate: float = 0.1
+    # Learn width_slope online from rows that show both road edges. On a light mat the white
+    # run is the whole mat (and a light floor), not the lane, so learning drifts (2.2 -> 5.6 on
+    # the real car) and inflates dash sizes, margins and chain hops: the live preset turns it
+    # off and uses the lane width measured on the car's camera instead.
+    learn_width: bool = True
 
     # ---- dashed center line (all pixel sizes at process_width resolution)
     dash_max_saturation: int = 80     # dashes are white / light grey
@@ -166,6 +171,15 @@ class LaneDetectorConfig:
     # The car sits ON the mat, so white road fills most of the ROI (>= 55 % on every driving
     # frame of white_track.mp4); hand-held shots of white walls fill ~30 %. Below this: lost.
     light_min_road_fraction: float = 0.45
+    # light theme: white-road pixels must also reach this fraction of the ROI's 90th-percentile
+    # brightness (0 = off). The real car's mat lies on a LIGHT grey floor that passes the
+    # absolute HSV range (mat V 142-188, floor 91-125: always ~0.65x the mat in the same frame),
+    # so without it the mat border looks like road and a car facing off the mat "sees" a lane.
+    light_relative_value: float = 0.0
+    # light theme: an elongated dash must have mat on both sides PERPENDICULAR to its own axis
+    # (a dash of a sideways lane: mat above and below). Off = either direction counts, which
+    # also lets pieces of the mat border pass (mat beside them along the border, floor beyond).
+    light_perpendicular_dash_test: bool = False
 
     # --------------------------------------------------- save / load (calibrate mode)
     def save(self, path: str) -> None:
@@ -455,7 +469,10 @@ class CVLaneDetector(LaneDetector):
     def _light_masks(self, hsv: np.ndarray, y0: int, h: int, w: int) -> _Masks:
         """Masks for a white road with BLACK dashes and black edge lines."""
         cfg = self.config
-        light = cv2.inRange(hsv, np.array(cfg.light_lower), np.array(cfg.light_upper))
+        lower = np.array(cfg.light_lower)
+        if cfg.light_relative_value > 0.0 and hsv.size:
+            lower[2] = max(int(lower[2]), int(cfg.light_relative_value * np.percentile(hsv[..., 2], 90)))
+        light = cv2.inRange(hsv, lower, np.array(cfg.light_upper))
         light = cv2.morphologyEx(light, cv2.MORPH_OPEN, self._open_kernel)
         val = hsv[..., 2]
         road_v = val[light > 0]
@@ -474,6 +491,14 @@ class CVLaneDetector(LaneDetector):
         area = stats[:, cv2.CC_STAT_AREA].astype(float)
         on_road = (on_left & on_right) | (above & below)
         on_road_fraction = np.bincount(labels[dark], weights=on_road[dark], minlength=n) / np.maximum(area, 1.0)
+        if cfg.light_perpendicular_dash_test and n > 1:
+            area1 = np.maximum(area, 1.0)
+            side = np.bincount(labels[dark], weights=(on_left & on_right)[dark], minlength=n) / area1
+            vert = np.bincount(labels[dark], weights=(above & below)[dark], minlength=n) / area1
+            blob_axes, blob_elong = self._blob_axes(labels, centroids)
+            lying = np.abs(blob_axes[:, 0]) > np.abs(blob_axes[:, 1])  # runs more across than up
+            perpendicular = np.where(lying, vert, side)
+            on_road_fraction = np.where(blob_elong >= cfg.chain_axis_min_elongation, perpendicular, on_road_fraction)
         depth = np.maximum(y0 + centroids[:, 1] - cfg.horizon * h, 1.0)
         min_area = np.maximum(cfg.dash_min_area, cfg.dash_area_per_depth2 * depth ** 2)
         max_length = np.minimum(cfg.dash_max_length_fraction * w, 4.0 + 0.6 * self._width_slope * depth)
@@ -906,7 +931,7 @@ class CVLaneDetector(LaneDetector):
         if touches_left and touches_right:
             return (w - 1) / 2.0, 0.0
         if not touches_left and not touches_right:
-            if depth > 1:  # learn how wide the road looks at this depth
+            if depth > 1 and cfg.learn_width:  # learn how wide the road looks at this depth
                 lr = cfg.width_learning_rate
                 observed = (end - start) / depth
                 self._width_slope = float(np.clip((1 - lr) * self._width_slope + lr * observed, 1.0, 8.0))

@@ -6,7 +6,7 @@ Camera → lane detection → steering & speed → car, with no human in the loo
 ![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)
 ![OpenCV](https://img.shields.io/badge/OpenCV-4.8%2B-5C3EE8?logo=opencv&logoColor=white)
 ![NumPy](https://img.shields.io/badge/NumPy-1.24%2B-013243?logo=numpy&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-156%2F156%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-291%2F291%20passing-brightgreen)
 ![Benchmark](https://img.shields.io/badge/benchmark-10%2F10%20passing-brightgreen)
 
 ---
@@ -21,13 +21,13 @@ Camera → lane detection → steering & speed → car, with no human in the loo
 | 🪶 **Lean (KISS)** | 4 packages: `opencv-python`, `numpy`, `imageio-ffmpeg` (optional: small H.264 videos) and `pytest`. CPU only, no GPU, no training data |
 | 🧩 **Clean OOP** | 4 abstract interfaces (`VideoSource`, `LaneDetector`, `Controller`, `CarActuator`) with dependency injection: one loop drives a video, the simulator or the real car |
 | 🛡️ **Safe** | Stop + center on exit, error or Ctrl+C; 0.5 s dead-man switch on a frozen stream; never reverses |
-| ✅ **Verified** | 156 automated tests; 10/10 benchmark scenarios passing with 0 off-track events |
+| ✅ **Verified** | 291 automated tests; 10/10 benchmark scenarios passing with 0 off-track events |
 
 ## 🚀 Quickstart
 
 ```bash
 pip install -r requirements.txt
-python -m pytest                                                   # 156 tests, ~40 s
+python -m pytest                                                   # 291 tests, ~2 min
 python main.py simulate --track bean --display                     # watch the simulated car race
 python main.py video-overlay --input videos/2026110811243200.mp4   # run on a real FPV video
 ```
@@ -41,12 +41,12 @@ Every run writes `original.mp4`, `overlay.mp4` and `log.csv` (`time,frame,wheel,
 
 | Mode | Example | What it does |
 |---|---|---|
-| `simulate` | `python main.py simulate --track oval --noise 1 --display` | Races the simulated car for 60 s and prints laps, lap times and off-track events. `--noise 1` adds camera noise and glare. `--display` plays at 1× (25 fps; Q/ESC quits), `--fast` as fast as the CPU allows. |
+| `simulate` | `python main.py simulate --track oval --noise 1 --display` | Races the simulated car for 60 s and prints laps, lap times and off-track events. `--noise 1` adds camera noise and glare. `--display` plays at 1× (25 fps; Q/ESC quits), `--fast` as fast as the CPU allows. `--gui` opens the [cockpit](#-cockpit---gui): drive by hand or switch the autopilot on (10 min run). |
 | `video-overlay` | `python main.py video-overlay --input videos/white_track.mp4` | Runs the full pipeline on a recorded video (nothing moves) and prints the track theme it used. |
 | `benchmark` | `python main.py benchmark` | Races 10 scenarios (tracks × noise) and writes the metrics to `outputs/benchmark/`. |
 | `tune` | `python main.py tune --trials 20` | Random search over the PID gains in the simulator, checked on held-out tracks. Saves `outputs/tuned_pid.json` (use with `--pid`). |
 | `calibrate` | `python main.py calibrate --input videos/white_track.mp4` | HSV + ROI sliders beside the road mask. **S** saves `outputs/calibrated_vision.json` with its `track_theme` (use with `--vision-config`). Without `--input` it uses the live stream. |
-| `live` | `python main.py live --track-theme light` (first: `live --test-hardware`) | Drives the **real car** over WiFi: see [Live classroom demo](#-live-classroom-demo). |
+| `live` | `python main.py live --track-theme light` (first: `live --test-hardware`) | Drives the **real car** over WiFi: see [Live classroom demo](#-live-classroom-demo). `--gui` adds the [cockpit](#-cockpit---gui). |
 
 **Tracks** (`simulate`, `benchmark --tracks`): `oval`, `stadium`, `bean`, `playmat`, `random:<seed>`, or a `track.json`. `playmat` copies the real mat. It has an outer loop, a right/left chicane, an inner S of a 180° **left** and a 180° **right** hairpin (22 cm radius), and red/white kerbs. It is the only preset with sharp right turns.
 
@@ -77,16 +77,25 @@ Every run writes `original.mp4`, `overlay.mp4` and `log.csv` (`time,frame,wheel,
    ```bash
    python main.py live --track-theme light
    ```
-   The HUD shows the stream's real fps, how old each frame is, any delay building up in the stream buffer (`Buffer +… ms`), and the exact steering/throttle bytes. Each run also writes `outputs/live/diagnostics.csv` with one row per frame: lane found, offsets, bytes and frame freshness.
+   The HUD shows the stream's real fps, how old each frame is, any delay building up in the stream buffer (`Buffer +… ms`), and the exact steering/throttle bytes. Each run also writes `outputs/live/diagnostics.csv` with one row per frame: lane found, offsets, bytes, frame freshness and who drove (`mode`).
+
+   Or drive from the [cockpit](#-cockpit---gui): `python main.py live --track-theme light --gui`. It starts in MANUAL with the car stopped; click **AUTO** (or press **M**) to let the controller drive.
 
 **Real-car settings.** `live` deliberately differs from the simulator, which itself is unchanged:
-- **Controller.** A slower, delay-tolerant preset (`live_pid_config` in [pid_controller.py](src/control/pid_controller.py)), because the first real run showed about 0.7 s between a steering command and its effect in the video. It has a softer P term, an I term to cancel the car's pull, a median-of-3 glitch filter, and braking as soon as the car drifts. In curves it uses **pulse throttle**: it drives 0.2 s, coasts 0.25 s, and looks again. When the lane is lost it holds the steering and **stops** within 0.15 s instead of creeping off the track, and it only drives again after 3 frames in a row see the lane. `--pid file.json` overrides single keys.
-- **Camera.** The real car's horizon (55.5 %) and ROI (60 %) differ from the course videos; a `--vision-config` replaces them.
-- **Throttle.** Speed 0 % always sends `0x80` (stop). Any Speed > 0 % maps linearly into `[--min-throttle, --max-throttle]` (defaults `0x90`..`0xA8`), so slow curve speeds still overcome motor stiction. Both bytes must be between `0x80` and `0xFF`, with min ≤ max; bytes below `0x80` mean reverse and are refused. If the car stalls, raise `--min-throttle` (e.g. `0x94`); if it's too fast, lower `--max-throttle`.
+- **Controller.** A slower, delay-tolerant preset (`live_pid_config` in [pid_controller.py](src/control/pid_controller.py)). It has a soft P term, an I term to cancel the car's pull and a median-of-3 glitch filter. It uses **progressive steering**: small errors stay calm on straights, while a real bend reaches full lock sooner. A **dropout of up to 0.4 s** is ridden out at a crawl with the steering held. After that the car **stops**, and it only drives again after 3 frames in a row see the lane. `--pid file.json` overrides single keys.
+- **Speed: braking before the curve.** Speed spans the whole throttle range: 100 % (`--max-throttle`) on a straight, about 0 % (`--min-throttle`) in a sharp curve.
+  - It slows as soon as the lane ahead bends (far point off-center, or bending away from the near one), not once the car already steers hard.
+  - From a fast straight into a sharp curve it **coasts once for 0.2 s** (`0x80`) to shed momentum.
+  - It then drives **continuously** through the curve at `--min-throttle` plus `--steer-throttle-boost` (default +2 bytes at full lock, against the steering load).
+  - After the curve it speeds back up over ~0.7 s.
+  - On the third run's video, the old preset sent `0x98` on straights and `0x99`–`0x9A` in curves. Replayed through this one, it sends `0x94`–`0x96` in curves (see [results_summary.md](docs/results_summary.md)).
+- **Camera.** The real car's horizon (55.5 %) and ROI (60 %) differ from the course videos. On the mat the lane width is fixed at what this camera shows, instead of being learned from the white run, which is the whole mat. Road pixels must also be at least 75 % as bright as the mat, because the floor next to it is light grey too. A stretched dark blob only counts as a dash if it has mat on both sides **across** it. A `--vision-config` replaces all of this.
+- **Steering authority.** If `--test-hardware` shows that "half left" barely turns the wheels, add `--steer-deadzone 0x10`: any steering then starts at least that many bytes from the center.
+- **Throttle.** Speed 0 % always sends `0x80` (stop). Any Speed > 0 % maps linearly into `[--min-throttle, --max-throttle]` (defaults `0x94`..`0x98`, from the real runs), so slow curve speeds still overcome motor stiction. Both bytes must be between `0x80` and `0xFF`, with min ≤ max; bytes below `0x80` mean reverse and are refused. If the car stalls in curves, raise `--min-throttle`; if straights are too fast or too slow, change `--max-throttle`. With `--gui` both can be changed while driving.
 - **Stream.** The RTSP stream is opened with low-latency FFmpeg options (`fflags nobuffer`, `low_delay`, small probe). `--rtsp-transport udp|tcp` forces a transport; the default `auto` lets FFmpeg try UDP first, then TCP.
 - **Check any controller against real-car delay** in the simulator: `python -m src.engine.real_car_check`.
 
-**Emergency stop:** press **Q** in the video window, or **Ctrl+C** (also with `--headless`).
+**Emergency stop:** press **Q** in the video window, or **Ctrl+C** (also with `--headless`). In the cockpit: **Space** or the red **E-STOP** button (stays connected; Q / Esc quits).
 - **On exit:** the car always gets stop + center (10 packets over 0.5 s), even after an error or a failed start-up.
 - **Recording:** Ctrl+C does not reach the video encoder, so the recording up to that moment stays intact (`outputs/live/`, or `--no-record`).
 - **Dead-man switch:** with no new command for 0.5 s (frozen stream, stuck loop), the heartbeat sends stop + center. After 5 s without a frame the run ends.
@@ -94,6 +103,45 @@ Every run writes `original.mp4`, `overlay.mp4` and `log.csv` (`time,frame,wheel,
 The UDP protocol is the course starter code's ([actuators.py](src/actuators/actuators.py)):
 - A 16-byte packet: steering in byte 9, throttle in byte 10, XOR checksum in byte 14.
 - A 20 Hz heartbeat. Wheel 0 / 50 / 100 % maps to steering byte 0x40 / 0x80 / 0xC0 (`--steer-left-byte` / `--steer-center-byte` / `--steer-right-byte`). Stop + center uses the trimmed center.
+
+## 🎮 Cockpit (`--gui`)
+
+```bash
+python main.py simulate --gui --track playmat     # practice on the simulated mat
+python main.py live --track-theme light --gui     # the real car
+```
+
+The window shows the overlay video on the left. On the right are:
+- an animated steering wheel and the speed bar;
+- the exact steering and throttle bytes;
+- the mode (AUTO / MANUAL / E-STOP) and LANE LOCKED / LOST;
+- the video fps and the stream's buffer lag;
+- the throttle range: sliders and −/+ buttons, `0x80`–`0xFF`, min ≤ max, applied at once.
+
+It uses only tkinter, which comes with Python, so there are no extra packages. It **starts in MANUAL with the car stopped** (`0x80`): nothing moves until you click AUTO or press a drive key.
+
+| Key | Action |
+|---|---|
+| **W** / **↑** (hold) | Drive forward at Speed 100 % (`--max-throttle`). Release: stop (`0x80`). |
+| **A** / **←**, **D** / **→** (hold) | Full left / right lock. Release: straight. |
+| **M** | AUTO ↔ MANUAL. |
+| **Space** | E-STOP: MANUAL, Speed 0 %, wheel centered, sent at once. |
+| **+** / **=** / **]** | Max throttle +2 bytes, e.g. `0x94 – 0x98` → `0x94 – 0x9A`. |
+| **-** / **[** | Max throttle −2 bytes (min moves down with it if needed). |
+| **Q** / **Esc** | Stop the car and quit. |
+
+The mouse does the same: the **AUTO**, **MANUAL** and red **E-STOP** buttons, hold **▲ ◄ ►** to drive, and the sliders and −/+ for max and min throttle.
+
+- **Same safety path as the autopilot.** Manual commands go through the same actuator as the controller's:
+  - the `0x80`–`0xFF` clamp (never reverse), `--invert-steering`, `--steer-center-byte` and the steering boost;
+  - the 0.5 s dead-man switch: a frozen video stops the car even with W held;
+  - the recording: `log.csv`, and `diagnostics.csv`, whose `mode` column shows who drove.
+- **Keys.** A held key drives until it is released. The OS's key auto-repeat is ignored, including X11's release+press pairs, and one press of + or − is one step.
+  - A key held through a mode change or an E-STOP does nothing until it is pressed again.
+  - If the window loses focus, every key is released.
+  - A drive key in AUTO takes over (MANUAL), and entering AUTO restarts the controller from a standstill.
+- **Quitting.** Closing the window, Q / Esc and Ctrl+C in the terminal all send stop + center first, then close the recording.
+- **`simulate --gui`** runs the simulator in real time (25 fps, 10 minutes unless `--duration` is given). It drives the simulator through the same byte mapping as the car, so the throttle controls work there too. With its range `0x80`–`0xFF` it drives like the plain simulator (speeds rounded to whole bytes).
 
 ## 📊 Results
 
@@ -190,8 +238,9 @@ src/
 ├── io/                            video sources, overlay renderer, async data logger, H.264 writer
 ├── actuators/actuators.py         Mock / Sim / RC (UDP) actuators
 ├── simulation/                    tracks + FPV simulator
-└── engine/                        autonomous loop, benchmark and tuning
-tests/                             156 unit + integration tests (pytest)
+├── engine/                        autonomous loop, benchmark and tuning
+└── ui/                            --gui cockpit: state (cockpit.py, headless) + tkinter window
+tests/                             291 unit + integration tests (pytest)
 docs/                              SRS, simulator review, testing, results
 videos/                            real FPV course videos
 outputs/                           benchmark results, tuned PID, per-run log.csv + overlay.mp4
@@ -206,7 +255,7 @@ reference/my-car-control-master/   course starter code (car protocol reference)
 
 ## 📚 Testing & documentation
 
-`python -m pytest` runs 156 headless tests in ~40 s, with no car or GPU. They cover vision, control, logging, the simulator, end-to-end races and live-mode safety.
+`python -m pytest` runs 291 tests in about 2 minutes, with no car or GPU. They cover vision, control, logging, the simulator, end-to-end races, live-mode safety and the cockpit. All are headless except two short cockpit-window smoke tests, which are skipped where Tk has no display.
 
 | Document | Contents |
 |---|---|

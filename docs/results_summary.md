@@ -149,11 +149,92 @@ edge lines, on a dark floor, with other black track lines beyond the edges. On t
 * **Delay ≈ 0.7 s.** The cross-correlation between the steering command and the image yaw rate peaks at a 0.7 s lag (r = 0.29).
 * **Pull and non-linear steering.** At "straight" the car yaws right (≈ −73 px/s), and moderate commands barely turn it; only near full lock does it turn hard.
 * **Camera and stream.** The live camera's horizon is at 55.5 % (the course videos: 48 %), and the floor around the mat is light, not dark. The stream reports 30 fps but delivers 25, so the old recording played 1.2× too fast.
-* **In a simulator wrapper with this delay** (`python -m src.engine.real_car_check`), the simulator tuning goes off-track from 0.32 s of delay. The live preset (pulse throttle, stop-when-lost, glitch filter, I term) has 0 off-track events up to 0.32 s on 4 tracks.
+* **In a simulator wrapper with this delay** (`python -m src.engine.real_car_check`), the simulator tuning goes off-track from 0.32 s of delay. The first live preset (pulse throttle, stop-when-lost, glitch filter, I term) had 0 off-track events up to 0.32 s on 4 tracks; section 4 explains why it was replaced.
 
-## 4. Race day (real car), to be filled in
+## 4. Second real-car run (outputs/live, 93 s): straights fine, curves lost or stuck
 
-`python main.py live --min-throttle 0x__ --max-throttle 0x__ [--invert-steering] [--pid outputs/tuned_pid.json]`
+Stream healthy: 24.9 fps, frame age median 1 ms, buffer lag median 38 ms. The problems were vision and throttle.
+* **Lane found in 56 % of frames.** Reasons (replay of the same detector): fewer than 2 dash rows (526 frames), exactly 2
+  (367), white below 45 % of the ROI (102). Two root causes:
+  * the lane width was **learned from the white run**, which on a mat is the whole mat plus a light floor: 2.2 → 5.6 during the
+    run, so dash sizes, margins and hops were set for a lane twice as wide. The left hairpin at the end was found in 1 % of its
+    frames and the car stood still for 13 s;
+  * the floor next to the mat is **light grey** and passes the absolute "white" range, so pieces of the mat border looked like
+    dashes on road. The old settings also "saw" a lane on the ceiling and on the mat border.
+* **Throttle pulsed and stalled.** 0x80 was sent in 1627 of 2310 frames, 621 of them with the lane found. 198 on/off switches.
+  In the 13 s long right curve (100 % found, steering ~0xA9) the throttle was on 44 % of the time at 0x94, and the image barely
+  moved (1.9 px/frame on, vs 4–6 on straights).
+* **Curve losses** happened as the car understeered to the outer mat edge at 74–98 % wheel and then stopped.
+
+**Fixes** (live only; the simulator, the benchmark and `video_1`–`4` are byte-identical):
+* `LIVE_CAMERA`: fixed lane width 2.4 (measured from the edge lines), road pixels ≥ 75 % of the ROI's mat brightness, and stretched
+  blobs need mat on both sides across them;
+* `live_pid_config`: continuous throttle (no pulses), progressive steering, 0.4 s dropout bridging at a crawl;
+* `--steer-throttle-boost` (default +4 bytes at full lock) and `--steer-deadzone` (default 0).
+
+**Offline replay of that run** (`outputs/live/original.mp4`, same frames and timing, open loop):
+
+| | before | after |
+|---|---|---|
+| lane found, all frames | 56.9 % | 65.9 % |
+| lane found, curve frames (\|wheel − 50\| ≥ 20 in the run) | 44.9 % | 61.9 % |
+| left hairpin (last 12 s) found | 1 % | 100 % |
+| frames at 0x80 while on the track | 830 | 33 |
+| stop-starts while on the track | 108 | 8 |
+| curve frames with throttle on | 34.9 % | 98.1 % |
+| long right curve: throttle | 0x94, 44 % duty, 60 switches | 0x93–0x96 continuous, 0 switches |
+
+With the simulator wrapped in 0.2–0.36 s of delay, pull and deadband, the new preset covers ~2× the distance of the pulse preset.
+It has 0 off-track events, except on the playmat at 0.36 s (3) and on the stadium (1).
+
+## 5. Third real-car run (outputs/live, 84 s): tracks better, but no slower in curves
+
+2104 frames, with the section 4 fixes and `--min-throttle 0x94`. Stream healthy: 25 fps, frame age median 1 ms, buffer lag
+median 38 ms. Lane found in 52 % of frames; the car was lifted and put back by hand several times.
+* **The car never slowed for a curve.** The controller lowered Speed from 18 % to 8.5 % in curves, but in `[0x94, 0xA8]`
+  that is still `0x96`–`0x98`, and the +4 steering boost made full lock `0x99`–`0x9A`. So curves got **more** throttle
+  than straights (`0x98`).
+* **No earlier warning in the image.** In the 6 curve approaches the far point and the near point jumped on the same frame
+  (0–0.08 s apart). A higher ROI (`roi_top` 0.58 / 0.57 instead of 0.60) saw no curve earlier and found fewer frames
+  (49 % / 47 % instead of 51 %), so the ROI stays at 0.60.
+* **The curve signal is clean.** max(\|far\|, \|far − near\|) is below 0.19 on 75 % of straight frames and above 0.68 on
+  75 % of curve frames.
+
+**Fixes** (live only; the simulator is unchanged: `video_1`–`4` `log.csv` byte-identical, benchmark identical apart from latency):
+* Speed spans the **whole throttle range**: 100 % = `--max-throttle` on a straight, ~0 % = `--min-throttle` in a sharp
+  curve. New defaults `0x94`..`0x98` and steering boost +2.
+* **Slow for the curve ahead**: the curve signal (median of 3 frames) lowers the speed from 0.25 and fully at 0.6.
+* **Entry coast**: from at least 0.3 s at ≥ 70 % speed into a sharp curve, 0.2 s at `0x80` once, then continuous
+  throttle through the curve. It re-arms only after another fast stretch.
+* Back to full speed at most 150 %/s. Steering re-tuned for the real bytes (kp 52, ki 29, kd 25, far weight 0.63).
+* `--gui` cockpit: drive by hand, switch AUTO on and off, change the throttle range while driving.
+
+**Offline replay of that run** (`outputs/live/original.mp4`, same detections and timing, open loop). The `before` replay
+sends the same bytes as the car got in 99.7 % of frames:
+
+| | before | after |
+|---|---|---|
+| throttle in curves (\|wheel − 50\| ≥ 35), median | 0x99 | 0x96 |
+| throttle on straights, median | 0x98 | 0x97 |
+| mean throttle byte, first 0.2 s of the 6 curves (coasts included) | 152.0 (`0x98`) | 148.2 |
+| mean throttle byte, 0.2–0.6 s into the curves (coasts included) | 151.7 | 148.2 |
+| throttle drop after a sharp curve appears | none (stays `0x97`–`0x99`) | 0–40 ms (`0x98` → `0x94`, or the coast) |
+| entry coasts (`0x80` with the lane seen) | 0 | 2, both on entering a curve (0.12 s, 0.2 s) |
+
+The two gentle curves (far signal ≤ 0.5 for one frame) keep `0x97`–`0x98`. Lane detection is unchanged: same detector,
+same ROI, same frames found.
+
+**Simulator with the real bytes** (`real_car_check`, throttle byte → speed with the motor deadzone; 12 cases on
+oval, playmat, bean and stadium with 0–0.36 s of delay, 25 s each):
+
+| preset | distance | off-track events |
+|---|---|---|
+| third run (Speed 8.5–20 % in `[0x94, 0xA8]`, boost +4) | 82 m | 81 |
+| new (`[0x94, 0x98]`, boost +2) | 87 m | 10 (6 of them at 0.36 s delay, 3 on the playmat with no delay) |
+
+## 6. Race day (real car), to be filled in
+
+`python main.py live --track-theme light --min-throttle 0x__ --max-throttle 0x__ [--invert-steering] [--gui]`
 
 | Attempt | min / max throttle | Laps in 60 s | Clean laps | Best lap | Off-track | Notes |
 |---|---|---|---|---|---|---|
@@ -163,7 +244,7 @@ edge lines, on a dark floor, with other black track lines beyond the edges. On t
 
 Recordings: `outputs/live/original.mp4`, `overlay.mp4`, `log.csv`.
 
-## 5. Conclusions
+## 7. Conclusions
 * A **classical CV pipeline** (HSV asphalt mask + scanline tracing + perspective width model) is accurate
   and fast enough for this task. It needs no training data and no GPU, and runs in ~8 ms per 1080p frame.
 * **Calibrating on real footage mattered.** The first simulator guessed a road ~3× too wide relative to the
@@ -175,7 +256,8 @@ Recordings: `outputs/live/original.mp4`, `overlay.mp4`, `log.csv`.
 * **Dependency injection** let one short loop drive a recorded video, the simulator and the real car. Every
   stage can be tested on its own.
 * **Remaining risks for race day:** fisheye distortion, motion blur at higher speed, WiFi latency, and the
-  unknown throttle-byte → speed curve. Mitigations: `--min-throttle` (default 0x90) maps every Speed > 0 % above the motor's
-  deadzone so curves do not stall, and `--max-throttle` (default 0xA8) caps the top speed; both are tuned step by step
+  unknown throttle-byte → speed curve. Mitigations: `--min-throttle` (default 0x94) maps every Speed > 0 % above the motor's
+  deadzone so curves do not stall, and `--max-throttle` (default 0x98) sets the straight-line speed; both are tuned step by step,
+  also while driving in the `--gui` cockpit
   (hex bytes 0x80–0xFF with min ≤ max; lower values, which mean reverse, are refused); `--invert-steering` if needed;
   the lost-lane stop, the stop-on-exit and the 0.5 s dead-man switch (frozen stream) are always active.

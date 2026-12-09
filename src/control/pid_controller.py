@@ -12,7 +12,7 @@ Speed
     lost, and stop if it stays lost. Speed is never negative: no reverse.
 
 Real-car extras (all OFF by default, so the simulator / benchmark behave exactly as
-before; ``LIVE_PID`` in ``live_config.py`` turns them on for the real car):
+before; ``live_pid_config()`` below turns them on for the real car):
     glitch_filter         median of the last 3 errors: a one-frame detection glitch can
                           not kick the steering (costs one frame of lag).
     derivative_alpha      low-pass on the D term (1 = off).
@@ -20,7 +20,22 @@ before; ``LIVE_PID`` in ``live_config.py`` turns them on for the real car):
                           so the car brakes as soon as it drifts, not only once it steers.
     start_confirm_frames  after a stop (lane lost too long, or at start-up) the lane must be
                           seen this many frames in a row before the car drives again.
-    pulse_on_s/off_s      pulse throttle: once the slow-down ratio (steering or |error|)
+    progressive_gain      steering grows faster than linearly with the error:
+                          kp * e * (1 + progressive_gain * |e|). Small errors on a straight
+                          stay calm; a real bend gets full-lock authority before the car is
+                          already off the lane (the real steering barely reacts to small bytes).
+    curve_slow_from/full  slow down for the curve AHEAD: curve = max(|lookahead|, |lookahead - offset|)
+                          (median of 3 with the glitch filter); from curve_slow_from up to
+                          curve_slow_full the speed falls to min_speed, before the car steers.
+    entry_coast_s         on entering a sharp curve from a fast straight (output speed >= coast_from_speed
+    coast_from_speed      for coast_after_fast_s, then the slow-down ratio reaches coast_at_slow):
+    coast_after_fast_s    coast (Speed 0 %) for entry_coast_s, once, to shed momentum, then drive on
+    coast_at_slow         at curve speed. It re-arms only after another fast stretch: never pulses.
+    speed_rise_per_s      the speed may rise at most this much per second (falls at once): the car
+                          stays slow through the bend instead of speeding up at the apex.
+    pulse_on_s/off_s      pulse throttle (an optional fallback; off by default AND in the live
+                          preset: on the real car it let the car stall under steering load).
+                          Once the slow-down ratio (steering or |error|)
     pulse_from_slow       reaches pulse_from_slow, drive pulse_on_s then coast pulse_off_s.
                           A real motor has a minimum speed (stiction), so this is the only
                           way to go slower on average - and while it coasts, the delayed
@@ -57,6 +72,14 @@ class PIDConfig:
     derivative_alpha: float = 1.0
     slow_error: float = 0.0
     start_confirm_frames: int = 0
+    progressive_gain: float = 0.0
+    curve_slow_from: float = 0.0
+    curve_slow_full: float = 0.0      # 0 = no curve-ahead slow-down
+    entry_coast_s: float = 0.0        # 0 = no entry coast
+    coast_from_speed: float = 75.0
+    coast_after_fast_s: float = 0.3
+    coast_at_slow: float = 0.6
+    speed_rise_per_s: float = 0.0     # 0 = no limit
     pulse_on_s: float = 0.0
     pulse_off_s: float = 0.0          # 0 = no pulsing
     pulse_from_slow: float = 0.5
@@ -79,6 +102,10 @@ class PIDController(Controller):
         self._found_streak = 0
         self._pulse_time = 0.0
         self._parked = self.config.start_confirm_frames > 0  # wait for a steady lane first
+        self._curves: Deque[float] = deque(maxlen=3)
+        self._speed = 0.0       # last speed sent (rise limit, entry coast)
+        self._fast_time = 0.0   # how long the car has been driving at >= coast_from_speed
+        self._coast_left = 0.0  # seconds of entry coast still to go
 
     def compute_controls(self, detection: DetectionResult, dt: float) -> ControlCommand:
         cfg = self.config
@@ -95,11 +122,13 @@ class PIDController(Controller):
             self._errors.clear()
             self._derivative = 0.0
             self._found_streak = 0
+            self._curves.clear()
+            self._coast_left = 0.0  # the bridging crawl is slow already
             speed = cfg.lost_speed if self._lost_time < cfg.lost_timeout_s else 0.0
             if cfg.start_confirm_frames > 0 and (speed <= 0.0 or self._parked):
                 self._parked = True
                 speed = 0.0  # a parked car does not creep off on a lane it saw for one frame
-            return ControlCommand(wheel=self._wheel, speed=speed)
+            return ControlCommand(wheel=self._wheel, speed=self._track_speed(speed, dt))
         self._lost_time = 0.0
         self._found_streak += 1
 
@@ -115,7 +144,10 @@ class PIDController(Controller):
             derivative = self._derivative = (cfg.derivative_alpha * derivative
                                              + (1.0 - cfg.derivative_alpha) * self._derivative)
 
-        target = cfg.kp * error + cfg.ki * self._integral + cfg.kd * derivative
+        p_term = cfg.kp * error
+        if cfg.progressive_gain > 0.0:
+            p_term *= 1.0 + cfg.progressive_gain * abs(error)
+        target = p_term + cfg.ki * self._integral + cfg.kd * derivative
         target = clamp(target, -WHEEL_LIMIT, WHEEL_LIMIT)
         max_step = cfg.max_wheel_rate * dt
         self._wheel = clamp(target, self._wheel - max_step, self._wheel + max_step)
@@ -123,7 +155,24 @@ class PIDController(Controller):
         slow = abs(self._wheel) / WHEEL_LIMIT
         if cfg.slow_error > 0.0:
             slow = max(slow, min(1.0, abs(error) / cfg.slow_error))
+        if cfg.curve_slow_full > cfg.curve_slow_from:
+            # The lane ahead bends (far point off-center, or pointing away from the near one):
+            # slow down now, not once the car already steers hard.
+            curve = max(abs(detection.lookahead_offset), abs(detection.lookahead_offset - detection.offset))
+            if cfg.glitch_filter:
+                self._curves.append(curve)
+                if len(self._curves) == 3:
+                    curve = sorted(self._curves)[1]
+            slow = max(slow, clamp((curve - cfg.curve_slow_from) / (cfg.curve_slow_full - cfg.curve_slow_from),
+                                   0.0, 1.0))
         speed = cfg.max_speed - (cfg.max_speed - cfg.min_speed) * slow
+        if cfg.entry_coast_s > 0.0:
+            if self._coast_left > 1e-6:
+                self._coast_left -= dt
+                speed = 0.0
+            elif self._fast_time >= cfg.coast_after_fast_s and slow >= cfg.coast_at_slow:
+                self._coast_left = cfg.entry_coast_s - dt  # this frame is the first of the coast
+                speed = 0.0
         if cfg.pulse_off_s > 0.0 and slow >= cfg.pulse_from_slow:
             # Start each pulse train with the "on" phase, then alternate on / off.
             phase = self._pulse_time % (cfg.pulse_on_s + cfg.pulse_off_s)
@@ -132,35 +181,59 @@ class PIDController(Controller):
                 speed = 0.0
         else:
             self._pulse_time = 0.0
+        if cfg.speed_rise_per_s > 0.0 and speed > self._speed:
+            speed = min(speed, max(self._speed, cfg.min_speed) + cfg.speed_rise_per_s * dt)
         if self._parked:
             if self._found_streak < cfg.start_confirm_frames:
                 speed = 0.0  # steer already, but only drive once the lane is steady
             else:
                 self._parked = False
-        return ControlCommand(wheel=self._wheel, speed=speed)
+        return ControlCommand(wheel=self._wheel, speed=self._track_speed(speed, dt))
+
+    def _track_speed(self, speed: float, dt: float) -> float:
+        """Remember the speed sent (rise limit) and how long the car has been fast (entry coast)."""
+        self._speed = speed
+        self._fast_time = self._fast_time + dt if speed >= self.config.coast_from_speed else 0.0
+        return speed
 
 
 def live_pid_config() -> PIDConfig:
     """Controller settings for the REAL car (``live`` mode); the simulator keeps ``PIDConfig()``.
 
-    Why they differ (measured on the first real run, outputs/live, Dec 2026): the car reacts to
-    a steering command ~0.7 s later in the video (RTSP buffering + WiFi + car dynamics), the
-    motor has a minimum speed (stiction, so it can not simply drive slower), the steering only
-    bites near full lock, and the car pulls to one side at "straight". The simulator defaults
-    (kp 135, kd 14, 85 % speed, tuned with zero delay) then oscillate and leave the track.
+    Why they differ (measured on the real runs, outputs/live, Dec 2026): the car reacts to a
+    steering command later than the simulator (stream + WiFi + car dynamics), the motor has a
+    minimum speed (stiction), the steering barely bites until near full lock, and the car pulls
+    to one side at "straight". The simulator defaults (kp 135, kd 14, 85 % speed, tuned with zero
+    delay) then oscillate and leave the track.
 
-    These values were picked by a random search in the simulator wrapped with 0-0.48 s of
-    command delay, a +-10 % steering pull, a 20 % steering deadband and a throttle floor
-    (``src/engine/real_car_check.py``): zero off-track events up to 0.32 s of delay on 4 tracks.
+    Speed spans the whole throttle range: 100 % on a straight = ``--max-throttle``, a sharp curve
+    = ``--min-throttle`` (+ the steering boost). The third run showed why: the old 8.5-20 % range
+    became 0x96-0x98 and the boost made full lock 0x9A, so the car took curves FASTER than straights.
+    It now slows for the curve ahead (far point off-center or bending away from the near one) on
+    the first frame the curve is seen, coasts once for 0.2 s when a sharp curve follows a fast
+    straight, and speeds back up over ~0.7 s. On the third run's video the far and near signals
+    rose on the same frame, so there is no earlier warning to use (a higher ROI saw no sooner).
+
+    Second run: the pulse throttle of the first preset made the car crawl and stall under steering
+    load, so the car drives continuously in curves, steers progressively harder in bends, and rides
+    out dropouts of up to 0.4 s at a crawl.
+
+    Gains from a random search in the simulator wrapped with 0.2-0.36 s of command delay, a
+    +-10 % steering pull, a 20 % steering deadband and the real throttle bytes
+    (``src/engine/real_car_check.py``) on oval, playmat, bean and stadium; kp was then lowered to
+    52 so the car also stays on the track with the +2 steering boost at 0.36 s of delay.
     """
     return PIDConfig(
-        kp=95.0, ki=25.0, kd=12.0,       # softer P, an I term to cancel the car's pull, damped D
-        near_weight=0.4, far_weight=0.6,  # look further ahead: anticipates curves despite the delay
+        kp=52.0, ki=29.0, kd=25.0,        # soft P (progressive below), I cancels the pull, damped D
+        near_weight=0.37, far_weight=0.63,  # steer more by the far point: earlier into the bend
         max_wheel_rate=600.0,
-        max_speed=35.0, min_speed=18.0,   # mapped into [--min-throttle, --max-throttle]
-        slow_error=0.2,                   # brake as soon as the car drifts off the center line
-        glitch_filter=True, derivative_alpha=0.6,
-        lost_speed=0.0, lost_timeout_s=0.15,  # lane lost: hold the steering, stop (no creeping)
-        start_confirm_frames=3,           # drive again only after 3 frames in a row see the lane
-        pulse_on_s=0.2, pulse_off_s=0.25, pulse_from_slow=0.4,  # curves: drive, coast, look again
+        progressive_gain=0.7,             # small errors calm, a real bend reaches full lock sooner
+        max_speed=100.0, min_speed=1.0,   # 100 % -> --max-throttle, ~0 % -> --min-throttle (never 0x80)
+        slow_error=1.2,                   # brake only when the car is well off the center line
+        curve_slow_from=0.25, curve_slow_full=0.6,  # slow for the curve ahead (straights stay < 0.25)
+        entry_coast_s=0.2, coast_from_speed=70.0, coast_after_fast_s=0.3, coast_at_slow=0.6,
+        speed_rise_per_s=150.0,           # back to full speed over ~0.7 s after a curve
+        glitch_filter=True, derivative_alpha=0.7,
+        lost_speed=1.0, lost_timeout_s=0.4,  # lane lost: hold the steering at a crawl, stop at 0.4 s
+        start_confirm_frames=3,           # after a stop: drive only once 3 frames in a row see the lane
     )

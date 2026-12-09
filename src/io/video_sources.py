@@ -101,6 +101,39 @@ class SimVideoSource(VideoSource):
         self._active = False
 
 
+class RealTimeVideoSource(VideoSource):
+    """Hands out another source's frames at that source's fps (1x speed).
+
+    The simulator renders faster than real time; in the cockpit window it must run like a
+    camera, so you can drive it by hand. If the reader falls far behind, the schedule restarts
+    instead of racing to catch up.
+    """
+
+    def __init__(self, inner: VideoSource, clock=time.monotonic, sleep=time.sleep) -> None:
+        self.inner = inner
+        self.clock, self.sleep = clock, sleep
+        self._period = 1.0 / max(inner.get_fps(), 1.0)
+        self._next: Optional[float] = None
+
+    def read_frame(self) -> Optional[FramePacket]:
+        now = self.clock()
+        if self._next is None or now - self._next > 5 * self._period:
+            self._next = now
+        elif self._next > now:
+            self.sleep(self._next - now)
+        self._next += self._period
+        return self.inner.read_frame()
+
+    def get_fps(self) -> float:
+        return self.inner.get_fps()
+
+    def is_active(self) -> bool:
+        return self.inner.is_active()
+
+    def release(self) -> None:
+        self.inner.release()
+
+
 # FFmpeg options for a low-latency network stream (OpenCV reads them from this environment
 # variable when it opens the capture): no input buffering, low-delay decoding, a small probe
 # and at most 0.1 s of RTP re-ordering wait. ``rtsp_transport`` is added only when asked for:
@@ -177,18 +210,29 @@ class LiveStreamVideoSource(VideoSource):
         if self.network and measure_fps_s > 0:
             self._measure_fps(measure_fps_s)
 
-    def _measure_fps(self, max_wait_s: float, frames: int = 12) -> None:
+    def _measure_fps(self, max_wait_s: float, skip_s: float = 0.4, window_s: float = 0.8) -> None:
         """Real frame rate of the stream (cameras often report 30 but send 25), so the
-        recording plays at the right speed. Keeps the reported value if it can't tell."""
+        recording plays at the right speed. Keeps the reported value if it can't tell.
+
+        On connect FFmpeg hands over a burst of buffered frames (~350 fps on the real car), so
+        the first ``skip_s`` after the first frame are ignored, then ``window_s`` is measured.
+        """
         deadline = time.monotonic() + max_wait_s
+        first = None
         while time.monotonic() < deadline and self._running:
             with self._lock:
-                if len(self._arrivals) >= frames:
-                    break
+                arrivals = list(self._arrivals)
+            if arrivals and first is None:
+                first = arrivals[0]
+            if first is not None and time.monotonic() >= first + skip_s + window_s:
+                break
             time.sleep(0.01)
-        measured = self.stream_fps
-        if measured is not None and 5.0 <= measured <= 61.0:
-            self._fps = measured
+        with self._lock:
+            steady = [t for t in self._arrivals if first is not None and t >= first + skip_s]
+        if len(steady) >= 5 and steady[-1] > steady[0]:
+            measured = (len(steady) - 1) / (steady[-1] - steady[0])
+            if 5.0 <= measured <= 61.0:
+                self._fps = measured
 
     def _reader(self) -> None:
         failures = 0

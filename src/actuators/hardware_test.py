@@ -4,7 +4,8 @@ Lift the wheels off the ground first. The car is sent, through the normal RCActu
 (same bytes, trim, inversion and throttle range as when it drives itself):
 
     center -> FULL LEFT -> center -> FULL RIGHT -> center -> half left -> half right
-    -> center + gentle forward (the --min-throttle byte) -> stop + center
+    -> center + gentle forward (the --min-throttle byte) -> forward on full left lock
+    (plus --steer-throttle-boost) -> stop + center
 
 Each step is printed with the exact steering / throttle bytes, so you can see at once
 whether LEFT really steers left (else: --invert-steering), whether full lock is strong
@@ -37,6 +38,8 @@ STEPS = (
     HardwareStep("half left", ControlCommand(-50, 0), 0.6, "a smaller LEFT angle (proportional steering)"),
     HardwareStep("half right", ControlCommand(50, 0), 0.6, "a smaller RIGHT angle"),
     HardwareStep("gentle forward", ControlCommand(0, 1), 1.0, "wheels straight, drive wheels turn FORWARD"),
+    HardwareStep("forward, left lock", ControlCommand(-100, 1), 0.6,
+                 "wheels LEFT and still turning forward (steering-load boost)"),
 )
 
 
@@ -52,7 +55,7 @@ def run_hardware_test(actuator: RCActuator, say: Callable[[str], None] = print,
         say("HARDWARE TEST - wheels off the ground! Ctrl+C stops the car at any time.")
         for step in STEPS:
             steering, throttle = command_to_bytes(step.command, actuator.config)
-            say(f"  {step.name:<15} steering {steering:#04x}  throttle {throttle:#04x}   expect: {step.expect}")
+            say(f"  {step.name:<18} steering {steering:#04x}  throttle {throttle:#04x}   expect: {step.expect}")
             for _ in range(max(1, round(step.duration_s / period_s))):
                 actuator.send_command(step.command)
                 sleep(period_s)

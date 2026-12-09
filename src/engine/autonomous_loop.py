@@ -9,6 +9,7 @@ objects passed in change.
 
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional
@@ -53,6 +54,9 @@ class LoopStats:
 
 
 FrameCallback = Callable[[FramePacket, DetectionResult, ControlCommand], None]
+# Decides the command to drive (e.g. the cockpit: AUTO / MANUAL / E-STOP), SENDS it to the
+# actuator itself and returns what it sent.
+Pilot = Callable[[ControlCommand, DetectionResult], ControlCommand]
 
 
 class AutonomousLoop:
@@ -60,10 +64,15 @@ class AutonomousLoop:
                  actuator: CarActuator, renderer: Optional[OverlayRenderer] = None,
                  logger: Optional[DataLogger] = None, display: bool = False,
                  on_frame: Optional[FrameCallback] = None, realtime: bool = False,
-                 hud: Optional[Callable[[], List[str]]] = None) -> None:
+                 hud: Optional[Callable[[], List[str]]] = None, pilot: Optional[Pilot] = None,
+                 on_overlay: Optional[Callable[[np.ndarray], None]] = None,
+                 stop_event: Optional[threading.Event] = None) -> None:
         """``realtime``: with ``display``, show frames at the source's FPS (1x speed) instead of
         as fast as the CPU allows. Has no effect without ``display`` - headless runs never sleep.
-        ``hud``: extra overlay text per frame (live mode: stream fps and delay)."""
+        ``hud``: extra overlay text per frame (live mode: stream fps and delay).
+        ``pilot``: sends the command in place of the loop (the cockpit GUI: manual driving,
+        E-STOP); the command it returns is the one logged. ``on_overlay``: gets every rendered
+        overlay frame (the cockpit's video panel). ``stop_event``: set it to end the run."""
         self.source = source
         self.detector = detector
         self.controller = controller
@@ -74,6 +83,9 @@ class AutonomousLoop:
         self.on_frame = on_frame
         self.realtime = realtime
         self.hud = hud
+        self.pilot = pilot
+        self.on_overlay = on_overlay
+        self.stop_event = stop_event
         self.stats = LoopStats()
 
     def run(self, max_frames: Optional[int] = None) -> LoopStats:
@@ -85,6 +97,8 @@ class AutonomousLoop:
         pacer = _RealTimePacer(fallback_dt) if (self.display and self.realtime) else None
         try:
             while max_frames is None or stats.frames < max_frames:
+                if self.stop_event is not None and self.stop_event.is_set():
+                    break
                 packet = self.source.read_frame()
                 if packet is None:
                     break
@@ -93,7 +107,10 @@ class AutonomousLoop:
                 dt = fallback_dt if prev_time is None else max(packet.timestamp - prev_time, 1e-3)
                 prev_time = packet.timestamp
                 command = self.controller.compute_controls(detection, dt)
-                self.actuator.send_command(command)
+                if self.pilot is None:
+                    self.actuator.send_command(command)
+                else:
+                    command = self.pilot(command, detection)  # sent by the pilot
                 stats.latencies_ms.append((time.perf_counter() - t0) * 1000.0)
 
                 stats.frames += 1
@@ -104,11 +121,14 @@ class AutonomousLoop:
                     self.on_frame(packet, detection, command)
 
                 overlay = None
-                if self.renderer is not None and (self.logger is not None or self.display):
+                if self.renderer is not None and (self.logger is not None or self.display
+                                                  or self.on_overlay is not None):
                     extra = self.hud() if self.hud is not None else None
                     overlay = self.renderer.render(packet.image, detection, command, extra)
                 if self.logger is not None:
                     self.logger.log(packet, command, overlay)
+                if self.on_overlay is not None and overlay is not None:
+                    self.on_overlay(overlay)
                 if self.display and overlay is not None:
                     cv2.imshow("Autonomous FPV - press Q to quit", _fit_to_screen(overlay))
                     delay_ms = pacer.delay_ms() if pacer is not None else 1

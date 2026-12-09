@@ -2,6 +2,8 @@
 
 * MockActuator - remembers commands (video-overlay mode, tests).
 * SimActuator  - drives the simulated car.
+* ByteMappedSimActuator - drives the simulated car through the real car's byte mapping
+                 (``simulate --gui``: the cockpit's throttle controls work in the simulator).
 * RCActuator   - drives the real WiFi FPV car over UDP, using the exact
                  protocol from the course starter code (beginner_car_control.py).
 """
@@ -64,11 +66,13 @@ CHECKSUM_INPUT_OFFSETS = (9, 10, 11)
 CENTER = 0x80
 THROTTLE_STOP = 0x80
 THROTTLE_FULL = 0xFF
-# Real-track defaults. The starter code's "gentle forward" 0x8A is roughly where the motor
-# starts to turn at all, so on the mat anything at or below it stalls. Every Speed > 0 % is
-# therefore mapped into [DEFAULT_MIN_THROTTLE, DEFAULT_MAX_THROTTLE] (deadzone compensation).
-DEFAULT_MIN_THROTTLE = 0x90           # byte at the slightest Speed > 0 %: overcomes stiction
-DEFAULT_MAX_THROTTLE = 0xA8           # byte at Speed 100 %
+# Real-track defaults from the real runs (outputs/live, Dec 2026). Every Speed > 0 % is mapped
+# into [DEFAULT_MIN_THROTTLE, DEFAULT_MAX_THROTTLE] (deadzone compensation). The second run
+# crawled at 0x94 (its --min-throttle) and stalled under full steering load, hence the steering
+# boost; the third run tracked the mat with 0x98 on the straights. The live controller uses the
+# whole range: a straight = max, a sharp curve = min (+ boost). Both can be changed while driving.
+DEFAULT_MIN_THROTTLE = 0x94           # byte at the slightest Speed > 0 %: overcomes stiction
+DEFAULT_MAX_THROTTLE = 0x98           # byte at Speed 100 % (a straight in live mode)
 
 
 def _check_throttle_range(min_throttle: int, max_throttle: int) -> None:
@@ -97,6 +101,12 @@ class RCConfig:
     min_throttle: int = DEFAULT_MIN_THROTTLE  # byte for the slightest Speed > 0 % (motor deadzone)
     max_throttle: int = DEFAULT_MAX_THROTTLE  # byte sent at Speed 100 %
     invert_steering: bool = False     # flip if "Wheel +" turns the car left
+    # Steering adds friction on a 1:64 car: extra throttle bytes at full lock (scaled by
+    # |wheel|, only while driving), so it keeps rolling through curves instead of stalling.
+    steer_throttle_boost: int = 0
+    # Steering deadzone compensation: any |wheel| >= 1 % starts this many bytes away from the
+    # center (then linear up to full lock), for servos that ignore small commands. 0 = off.
+    steer_deadzone: int = 0
     heartbeat_hz: float = 20.0        # the car stops by itself if packets stop arriving
     dry_run: bool = False             # build packets but do not send them
     # Dead-man switch: if no new command arrives for this long (video stream frozen, loop
@@ -109,7 +119,13 @@ class RCConfig:
             value = getattr(self, name)
             if not isinstance(value, int) or not 0 <= value <= 0xFF:
                 raise ValueError(f"{name} must be a byte 0x00..0xFF, got {value!r}")
+        if not isinstance(self.steer_throttle_boost, int) or not 0 <= self.steer_throttle_boost <= 0x20:
+            raise ValueError(f"steer_throttle_boost must be 0..0x20 bytes, got {self.steer_throttle_boost!r}")
         low, high = sorted((self.steer_left, self.steer_right))
+        if not isinstance(self.steer_deadzone, int) or not 0 <= self.steer_deadzone < min(
+                self.steer_center - low, high - self.steer_center):
+            raise ValueError(f"steer_deadzone must be 0 or more bytes and smaller than the distance from "
+                             f"steer_center to full lock, got {self.steer_deadzone!r}")
         if not low < self.steer_center < high:
             raise ValueError(f"steer_center {self.steer_center:#x} must lie strictly between steer_left "
                              f"{self.steer_left:#x} and steer_right {self.steer_right:#x}")
@@ -139,7 +155,13 @@ def command_to_bytes(command: ControlCommand, config: RCConfig) -> tuple:
     """
     wheel = -command.wheel if config.invert_steering else command.wheel
     full = config.steer_right if wheel >= 0 else config.steer_left
-    steering = config.steer_center + abs(wheel) / 100.0 * (full - config.steer_center)
+    span = full - config.steer_center
+    dz = getattr(config, "steer_deadzone", 0)
+    if dz and abs(wheel) >= 1.0:
+        direction = 1 if span > 0 else -1
+        steering = config.steer_center + direction * (dz + abs(wheel) / 100.0 * (abs(span) - dz))
+    else:
+        steering = config.steer_center + abs(wheel) / 100.0 * span
     low, high = sorted((config.steer_left, config.steer_right))
     steering = clamp(round(steering), max(low, 0), min(high, 0xFF))
     if command.speed <= 0:
@@ -150,7 +172,63 @@ def command_to_bytes(command: ControlCommand, config: RCConfig) -> tuple:
     low = int(clamp(config.min_throttle, THROTTLE_STOP, high))
     throttle = low + min(command.speed, 100.0) / 100.0 * (high - low)
     throttle = clamp(round(throttle), low, high)
+    boost = int(clamp(getattr(config, "steer_throttle_boost", 0), 0, 0x20))
+    if boost:  # on top of the range (steering friction), never above 0xFF
+        throttle = min(THROTTLE_FULL, throttle + int(round(boost * min(abs(command.wheel), 100.0) / 100.0)))
     return int(steering), int(throttle)
+
+
+class ByteMappedSimActuator(CarActuator):
+    """The simulated car, driven through the real car's throttle bytes.
+
+    The throttle byte is computed exactly as for the real car (``command_to_bytes``, so the
+    min/max range, the steering boost and 0x80 = stop all apply) and the simulator then drives
+    at ``(byte - 0x80) / 0x7F`` of its top speed: with the default range 0x80..0xFF a command
+    drives as it would without this wrapper. ``set_throttle_range`` works as on ``RCActuator``.
+    """
+
+    def __init__(self, simulator: FPVSimulator, config: Optional[RCConfig] = None) -> None:
+        self.sim = simulator
+        self.config = config or RCConfig(min_throttle=THROTTLE_STOP, max_throttle=THROTTLE_FULL, dry_run=True)
+        self._lock = threading.Lock()
+        self._bytes = (self.config.steer_center, THROTTLE_STOP)
+        self._command: Optional[ControlCommand] = None
+
+    def _apply(self, command: ControlCommand) -> None:
+        self._bytes = command_to_bytes(command, self.config)
+        speed = (self._bytes[1] - THROTTLE_STOP) * 100.0 / (THROTTLE_FULL - THROTTLE_STOP)
+        self.sim.apply_command(ControlCommand(command.wheel, speed))
+
+    def send_command(self, command: ControlCommand) -> None:
+        with self._lock:
+            self._command = command
+            self._apply(command)
+
+    def stop(self) -> None:
+        with self._lock:
+            self._command = None
+            self._bytes = (self.config.steer_center, THROTTLE_STOP)
+            self.sim.apply_command(ControlCommand.stop())
+
+    @property
+    def last_bytes(self) -> Tuple[int, int]:
+        with self._lock:
+            return self._bytes
+
+    @property
+    def throttle_range(self) -> Tuple[int, int]:
+        with self._lock:
+            return self.config.min_throttle, self.config.max_throttle
+
+    def set_throttle_range(self, min_throttle: Optional[int] = None,
+                           max_throttle: Optional[int] = None) -> Tuple[int, int]:
+        with self._lock:
+            self.config = replace(self.config,
+                                  min_throttle=self.config.min_throttle if min_throttle is None else min_throttle,
+                                  max_throttle=self.config.max_throttle if max_throttle is None else max_throttle)
+            if self._command is not None:
+                self._apply(self._command)
+            return self.config.min_throttle, self.config.max_throttle
 
 
 class RCActuator(CarActuator):

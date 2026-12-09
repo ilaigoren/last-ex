@@ -44,6 +44,8 @@ The same software must also run on recorded FPV videos (offline evaluation) and 
 | FR-14 | Provide one CLI with the modes `video-overlay`, `simulate`, `live`, `benchmark`, `tune` and `calibrate`. | `README.md` quickstart |
 | FR-15 | Race-day calibration: tune the road HSV range and ROI with sliders on a video or the live stream, save it to JSON, and load it with `--vision-config`. | `test_vision_config_save_and_load`, `test_calibration_sliders_round_trip` |
 | FR-16 | Track colour themes: `dark` (navy road, white dashes), `light` (white road, black dashes) and `auto` (majority vote over the first frames that show a mat, then locked), selected with `--track-theme`; a calibrated JSON keeps its theme unless the flag overrides it. | `test_track_theme.py`, `test_auto_ignores_off_mat_frames_before_the_car_is_on_the_track` |
+| FR-17 | Live mode slows down for the curve ahead (far point off-center or bending away from the near one) before the car steers hard, coasts once for 0.2 s (`0x80`) when a sharp curve follows a fast straight, then drives continuously through the curve; the simulator defaults keep this off. | `test_live_precurve.py` |
+| FR-18 | Cockpit (`--gui` on `simulate` and `live`, tkinter only): starts in MANUAL with the car stopped; AUTO / MANUAL / E-STOP; hold-to-drive keys and buttons with OS key auto-repeat handled; max / min throttle changed while driving (`0x80`–`0xFF`, min ≤ max); manual commands use the same actuator, byte clamp, inversion, trim, dead-man switch and recording; closing it always stops the car first. | `test_cockpit.py` |
 
 ## 5. Non-functional requirements
 | ID | Requirement | Target | Status |
@@ -54,7 +56,7 @@ The same software must also run on recorded FPV videos (offline evaluation) and 
 | NFR-4 Safety | Car stops on exit, error, lost lane (after timeout) and stream loss (dead-man switch after 0.5 s without a new command); never reverses; stopping twice is harmless | — | FR-6, FR-8, `test_rc_stop_can_be_called_twice` |
 | NFR-5 Simplicity (KISS) | Install with `pip install -r requirements.txt` (OpenCV, NumPy, imageio-ffmpeg, pytest); no GPU, no ML training data | ≤ 4 dependencies | 4 (imageio-ffmpeg optional) |
 | NFR-6 Modularity (OOP) | Every stage sits behind an abstract interface and is injected into the loop | 4 ABCs | implemented |
-| NFR-7 Testability | Headless automated tests cover every module | pytest | 156 tests |
+| NFR-7 Testability | Headless automated tests cover every module | pytest | 291 tests (2 cockpit-window smoke tests need a display) |
 | NFR-8 Portability | Windows / macOS / Linux, Python ≥ 3.9 | — | developed on Windows, Python 3.13 |
 | NFR-9 Reproducibility | Simulator runs and noise are deterministic for a given seed | — | `test_noise_is_reproducible_and_bounded` |
 

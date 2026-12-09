@@ -7,6 +7,10 @@ The simulator is ideal: no video delay, perfect steering. The real 1:64 car is n
 * the steering pulls to one side at "straight" and barely reacts to small commands,
 * the motor has a minimum speed: any Speed > 0 % drives at least that fast.
 
+With an ``RCConfig`` the throttle goes through the real byte mapping (``command_to_bytes``:
+[min_throttle, max_throttle], 0x80 = stop) and the byte sets the simulated speed
+(``byte_speed``), so a controller is checked at the bytes it will really send.
+
 ``RealCarEmulator`` wraps a ``SimActuator`` and adds exactly these effects, so a controller
 can be tested (and tuned) for the real car without touching the simulator itself.
 
@@ -18,7 +22,7 @@ from __future__ import annotations
 from collections import deque
 from typing import Deque, Optional, Tuple
 
-from src.actuators.actuators import SimActuator
+from src.actuators.actuators import RCConfig, SimActuator, command_to_bytes
 from src.control.pid_controller import PIDConfig, PIDController, live_pid_config
 from src.engine.autonomous_loop import AutonomousLoop, LoopStats
 from src.interfaces.car_actuator import CarActuator
@@ -29,16 +33,26 @@ from src.simulation.track import Track
 from src.vision.cv_lane_detector import CVLaneDetector
 
 
+def byte_speed(throttle: int) -> float:
+    """Simulator Speed % for a real throttle byte: 0 below the motor's deadzone (0x90), then
+    linear. Calibrated so the bytes of the first live preset give the speeds this check used
+    before bytes were modelled (0x92 -> 33 %, 0x95 -> 37 %); 0x98 (a straight on the real
+    mat) -> 41 %."""
+    return 0.0 if throttle < 0x90 else 30.0 + (throttle - 0x90) * 4.0 / 3.0
+
+
 class RealCarEmulator(CarActuator):
-    """A SimActuator with delay, steering pull + deadband and a throttle floor."""
+    """A SimActuator with delay, steering pull + deadband and a throttle floor (or real bytes)."""
 
     def __init__(self, inner: CarActuator, delay_frames: int = 0, steering_bias: float = 0.0,
-                 steering_deadband: float = 0.0, throttle_floor: float = 0.0) -> None:
+                 steering_deadband: float = 0.0, throttle_floor: float = 0.0,
+                 rc: Optional[RCConfig] = None) -> None:
         self.inner = inner
         self.queue: Deque[ControlCommand] = deque([ControlCommand.stop()] * max(0, delay_frames))
         self.steering_bias = steering_bias          # wheel % added to every command (pull)
         self.steering_deadband = steering_deadband  # |wheel| % below which the wheels do not move
         self.throttle_floor = throttle_floor        # Speed % of the slowest possible motion
+        self.rc = rc                                # if set: speed from the real throttle byte
 
     def send_command(self, command: ControlCommand) -> None:
         self.queue.append(command)
@@ -47,7 +61,9 @@ class RealCarEmulator(CarActuator):
         if db > 0.0:
             wheel = 0.0 if abs(wheel) < db else (abs(wheel) - db) / (100.0 - db) * 100.0 * (1 if wheel > 0 else -1)
         speed = delayed.speed
-        if speed > 0.0:
+        if self.rc is not None:
+            speed = byte_speed(command_to_bytes(delayed, self.rc)[1])
+        elif speed > 0.0:
             speed = self.throttle_floor + speed * (100.0 - self.throttle_floor) / 100.0 * 0.5
         self.inner.send_command(ControlCommand(wheel + self.steering_bias, speed))
 
@@ -57,10 +73,10 @@ class RealCarEmulator(CarActuator):
 
 def run_check(pid: Optional[PIDConfig] = None, track: str = "oval", delay_frames: int = 8,
               steering_bias: float = 10.0, steering_deadband: float = 20.0, throttle_floor: float = 30.0,
-              duration_s: float = 25.0) -> Tuple[RaceStats, LoopStats]:
-    """Drive one headless simulated race through a RealCarEmulator."""
+              duration_s: float = 25.0, rc: Optional[RCConfig] = None) -> Tuple[RaceStats, LoopStats]:
+    """Drive one headless simulated race through a RealCarEmulator (``rc``: through real bytes)."""
     sim = FPVSimulator(Track.by_name(track))
-    actuator = RealCarEmulator(SimActuator(sim), delay_frames, steering_bias, steering_deadband, throttle_floor)
+    actuator = RealCarEmulator(SimActuator(sim), delay_frames, steering_bias, steering_deadband, throttle_floor, rc)
     loop = AutonomousLoop(SimVideoSource(sim, duration_s), CVLaneDetector(), PIDController(pid), actuator)
     stats = loop.run()
     return sim.stats, stats

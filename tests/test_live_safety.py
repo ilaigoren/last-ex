@@ -159,7 +159,7 @@ def test_set_throttle_range_rejects_bad_values_and_changes_nothing(change):
         rc.send_command(ControlCommand(0, 100))
         before = rc._packet
         with pytest.raises(ValueError):
-            rc.set_throttle_range(**change)  # max 0x8F would be below the default min 0x90
+            rc.set_throttle_range(**change)  # max 0x8F would be below the default min
         assert rc.throttle_range == (DEFAULT_MIN_THROTTLE, DEFAULT_MAX_THROTTLE) and rc._packet == before
     finally:
         rc.stop()
@@ -285,7 +285,7 @@ class _FakeCapture:
             self.block.wait()
         time.sleep(0.002)
         self.n += 1
-        return True, np.full((4, 4, 3), self.n % 256, np.uint8)
+        return True, np.full((4, 4, 3), min(self.n, 255), np.uint8)  # saturates: no wrap to 0 at 256
 
     def release(self):
         self.released = True
