@@ -32,12 +32,27 @@ How the detector works:
      far offsets (not smoothed). Drawing: a smooth parametric curve x(s), y(s)
      along the arc length through all points (so it can run sideways), with an
      adaptive exponential moving average over time.
+
+Track colour themes (``track_theme``):
+  * ``dark``  - the play-mat above: navy road, WHITE dashed center line (default).
+  * ``light`` - inverted mats: a WHITE road with a BLACK dashed center line and solid black
+    edge lines, on a dark floor. Only the mask step (2-4) differs: the road is the white
+    surface (HSV range ``light_lower``/``light_upper``) and dashes are dark blobs inside
+    it. Dark pixels are NOT bridged into the road like white ones are in the dark theme
+    (the mat continues past the black edge line), so the edge lines stay road borders;
+    only accepted dashes and tiny specks are filled in. The white run's middle is no guide
+    (the mat continues past the edges), so the line is built from the dashes alone, and a
+    frame only counts as found when the scanlines locked onto at least ``light_min_dashes``
+    dashes and white fills at least ``light_min_road_fraction`` of the ROI (a white wall or
+    a hand in front of the lens is not a lane).
+  * ``auto``  - votes over the first ``auto_theme_frames`` frames (navy vs white pixels in
+    the ROI) and then locks, so a moment of the camera pointing elsewhere cannot flip it.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import List, NamedTuple, Optional, Tuple
 
@@ -133,6 +148,19 @@ class LaneDetectorConfig:
     draw_outlier_fraction: float = 0.15
     draw_outlier_damping: float = 0.25
 
+    # ---- track colour theme (see the module docstring)
+    track_theme: str = "dark"         # "dark" | "light" | "auto"
+    auto_theme_frames: int = 25       # auto: frames voted on (1 s at 25 fps), then locked
+    # light theme: HSV range of the white road surface (measured on white_track.mp4: mat
+    # S 5-30, V 155-170; dark floor V 40-75)
+    light_lower: Tuple[int, int, int] = (0, 0, 110)
+    light_upper: Tuple[int, int, int] = (179, 70, 255)
+    light_dash_value_ratio: float = 0.5  # dashes are darker than this * the road's median V
+    light_min_dashes: int = 2         # scanline dash rows needed for a light frame to count as found
+    # The car sits ON the mat, so white road fills most of the ROI (>= 55 % on every driving
+    # frame of white_track.mp4); hand-held shots of white walls fill ~30 %. Below this: lost.
+    light_min_road_fraction: float = 0.45
+
     # --------------------------------------------------- save / load (calibrate mode)
     def save(self, path: str) -> None:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -147,6 +175,15 @@ class LaneDetectorConfig:
         known = {f.name for f in fields(cls)}
         values = {k: tuple(v) if isinstance(v, list) else v for k, v in data.items() if k in known}
         return cls(**values)
+
+    def with_theme(self, theme: Optional[str]) -> "LaneDetectorConfig":
+        """This config with ``track_theme`` replaced (``None`` keeps it)."""
+        if theme is None:
+            return self
+        return replace(self, track_theme=theme)
+
+
+THEMES = ("auto", "dark", "light")
 
 
 def _fit_line(rows, xs, weights) -> Optional[Tuple[float, float]]:
@@ -187,7 +224,8 @@ class _Point(NamedTuple):
 
 
 class CVLaneDetector(LaneDetector):
-    """Classical-CV lane-center detector that locks onto the white dashed center line."""
+    """Classical-CV lane-center detector that locks onto the dashed center line
+    (white on a dark road, or black on a light road - see ``track_theme``)."""
 
     def __init__(self, config: Optional[LaneDetectorConfig] = None) -> None:
         self.config = config or LaneDetectorConfig()
@@ -204,6 +242,10 @@ class CVLaneDetector(LaneDetector):
         self._bridge_kernel = np.ones((1, cfg.white_bridge_px), np.uint8)
         self._vbridge_kernel = np.ones((cfg.dash_vertical_bridge_px, 1), np.uint8)
         self._cos_max_turn = float(np.cos(np.radians(cfg.chain_max_turn_deg)))
+        if cfg.track_theme not in THEMES:
+            raise ValueError(f"track_theme must be one of {THEMES}, not '{cfg.track_theme}'")
+        self._theme_votes = [0, 0]  # auto: frames that looked (dark, light)
+        self._frame_theme = cfg.track_theme if cfg.track_theme != "auto" else "dark"
 
     def reset(self) -> None:
         self._width_slope = self.config.width_slope
@@ -214,6 +256,23 @@ class CVLaneDetector(LaneDetector):
         self._jump_frames = 0
 
     # ------------------------------------------------------------------ public
+    @property
+    def theme(self) -> str:
+        """The theme in use: ``dark`` or ``light`` (in auto mode: the current majority)."""
+        return self._frame_theme
+
+    @property
+    def theme_locked(self) -> bool:
+        return self.config.track_theme != "auto" or sum(self._theme_votes) >= self.config.auto_theme_frames
+
+    def theme_summary(self) -> str:
+        """E.g. ``light (auto: 25/25 frames looked light)`` - for the console."""
+        if self.config.track_theme != "auto":
+            return f"{self._frame_theme} (set manually)"
+        n = sum(self._theme_votes)
+        return (f"{self._frame_theme} (auto: {self._theme_votes[self._frame_theme == 'light']}/{n} "
+                f"frames looked {self._frame_theme}{', locked' if self.theme_locked else ''})")
+
     def road_mask(self, frame: np.ndarray) -> Tuple[np.ndarray, int]:
         """Binary road mask of the ROI (at process resolution) and its top row."""
         masks = self._masks(frame)
@@ -235,6 +294,9 @@ class CVLaneDetector(LaneDetector):
         if rh < 2:
             return self._lost(roi_top_px)
         horizon_y = cfg.horizon * (h0 / scale)
+        if self._frame_theme == "light" and cv2.countNonZero(mask) < cfg.light_min_road_fraction * mask.size:
+            self._last_bottom_x = None  # not standing on a white mat (walls, hands, floor)
+            return self._lost(roi_top_px)
 
         centers, road_rows, used_labels = self._scan(masks, horizon_y)
         if sum(c.is_dash for c in centers) < 2:
@@ -245,6 +307,15 @@ class CVLaneDetector(LaneDetector):
                 retry = self._scan(masks, horizon_y, seed_x=seed)
                 if sum(c.is_dash for c in retry[0]) > sum(c.is_dash for c in centers):
                     centers, road_rows, used_labels = retry
+        if self._frame_theme == "light":
+            # On a white mat the "road" run also spans the mat beyond the edge lines, so its
+            # middle (or a one-edge perspective guess) is no guide: the line is built from
+            # the dashes the scanlines locked onto, and without enough of them the frame is
+            # lost (a dash chain must not hang off a guessed start point either).
+            centers = [c for c in centers if c.is_dash]
+            if len(centers) < cfg.light_min_dashes:
+                self._last_bottom_x = None
+                return self._lost(roi_top_px)
         if len(centers) < cfg.min_valid_rows:
             self._last_bottom_x = None
             return self._lost(roi_top_px)
@@ -304,6 +375,8 @@ class CVLaneDetector(LaneDetector):
         r0, r1 = int(round(y0 * h0 / h)), max(int(round(y1 * h0 / h)), int(round(y0 * h0 / h)) + 1)
         small = cv2.resize(frame[r0:min(r1, h0)], (w, max(1, y1 - y0)), interpolation=cv2.INTER_AREA)
         hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        if self._update_theme(hsv) == "light":
+            return self._light_masks(hsv, y0, h, w)
         asphalt = cv2.inRange(hsv, np.array(cfg.asphalt_lower), np.array(cfg.asphalt_upper))
         asphalt = cv2.morphologyEx(asphalt, cv2.MORPH_OPEN, self._open_kernel)
         bp = cfg.white_bridge_px
@@ -344,6 +417,59 @@ class CVLaneDetector(LaneDetector):
                    (on_road_fraction >= cfg.dash_min_on_road_fraction)
         accepted[0] = False  # background
         dash = accepted[labels]
+        axes, elongation = self._blob_axes(labels, centroids)
+        return _Masks(road, dash, labels, centroids, accepted, y0, axes, elongation)
+
+    def _update_theme(self, hsv: np.ndarray) -> str:
+        """The theme for this frame. In auto mode, vote until locked."""
+        cfg = self.config
+        if self.theme_locked:
+            return self._frame_theme
+        navy = cv2.countNonZero(cv2.inRange(hsv, np.array(cfg.asphalt_lower), np.array(cfg.asphalt_upper)))
+        white = cv2.countNonZero(cv2.inRange(hsv, np.array(cfg.light_lower), np.array(cfg.light_upper)))
+        self._theme_votes[int(white > navy)] += 1
+        self._frame_theme = "light" if self._theme_votes[1] > self._theme_votes[0] else "dark"
+        return self._frame_theme
+
+    def _light_masks(self, hsv: np.ndarray, y0: int, h: int, w: int) -> _Masks:
+        """Masks for a white road with BLACK dashes and black edge lines."""
+        cfg = self.config
+        light = cv2.inRange(hsv, np.array(cfg.light_lower), np.array(cfg.light_upper))
+        light = cv2.morphologyEx(light, cv2.MORPH_OPEN, self._open_kernel)
+        val = hsv[..., 2]
+        road_v = val[light > 0]
+        dark = (val <= cfg.light_dash_value_ratio * float(np.median(road_v)) if road_v.size else
+                np.zeros_like(val, bool)) & (light == 0)
+        # Same blob tests as the dark theme: dash-sized, with road on both sides. Solid edge
+        # lines are longer than a dash at their depth; the floor and shoes are not "on road".
+        bp, vp = cfg.white_bridge_px, cfg.dash_vertical_bridge_px
+        on_right = cv2.dilate(light, self._bridge_kernel, anchor=(0, 0)) > 0
+        on_left = cv2.dilate(light, self._bridge_kernel, anchor=(bp - 1, 0)) > 0
+        below = cv2.dilate(light, self._vbridge_kernel, anchor=(0, 0)) > 0
+        above = cv2.dilate(light, self._vbridge_kernel, anchor=(0, vp - 1)) > 0
+        n, labels, stats, centroids = cv2.connectedComponentsWithStats(dark.astype(np.uint8), connectivity=8)
+        bw = stats[:, cv2.CC_STAT_WIDTH].astype(float)
+        bh = stats[:, cv2.CC_STAT_HEIGHT].astype(float)
+        area = stats[:, cv2.CC_STAT_AREA].astype(float)
+        on_road = (on_left & on_right) | (above & below)
+        on_road_fraction = np.bincount(labels[dark], weights=on_road[dark], minlength=n) / np.maximum(area, 1.0)
+        depth = np.maximum(y0 + centroids[:, 1] - cfg.horizon * h, 1.0)
+        min_area = np.maximum(cfg.dash_min_area, cfg.dash_area_per_depth2 * depth ** 2)
+        max_length = np.minimum(cfg.dash_max_length_fraction * w, 4.0 + 0.6 * self._width_slope * depth)
+        inside = on_road_fraction >= cfg.dash_min_on_road_fraction
+        # A blob cut by the left/right image border may be the end of a thick edge line:
+        # its real length is unknown, so it is not trusted as a dash.
+        left_x = stats[:, cv2.CC_STAT_LEFT]
+        cut = (left_x == 0) | (left_x + stats[:, cv2.CC_STAT_WIDTH] >= w)
+        accepted = (area >= min_area) & (np.hypot(bw, bh) <= max_length) & inside & ~cut
+        speck = (area < min_area) & inside  # dirt / tape too small to be a line
+        accepted[0] = speck[0] = False  # background
+        dash = accepted[labels]
+        # Fill dashes and specks (plus their grey anti-aliased rim) into the road so they do
+        # not split it. No closing: it would also erase the thin edge lines far away.
+        fill = cv2.dilate((dash | speck[labels]).astype(np.uint8), self._open_kernel) > 0
+        road = light.copy()
+        road[fill] = 255
         axes, elongation = self._blob_axes(labels, centroids)
         return _Masks(road, dash, labels, centroids, accepted, y0, axes, elongation)
 

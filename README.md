@@ -38,11 +38,18 @@ Each run writes to `outputs/<name>/`: `original.mp4`, `overlay.mp4` and `log.csv
 | Mode | Example | What it does |
 |---|---|---|
 | `simulate` | `python main.py simulate --track oval --noise 1 --display` | Races the simulated car for 60 s and prints laps, lap times and off-track events. `--noise 1` adds camera noise and glare. `--display` plays in real time (1×, 25 fps, so a 60 s race takes ~60 s; Q/ESC quits); add `--fast` to watch at full CPU speed. Without `--display` it never waits. |
-| `video-overlay` | `python main.py video-overlay --input videos/<file>.mp4` | Runs the full pipeline on a recorded FPV video and writes the overlay video and `log.csv`. Nothing moves. |
+| `video-overlay` | `python main.py video-overlay --input videos/<file>.mp4` | Runs the full pipeline on a recorded FPV video and writes the overlay video and `log.csv`. Nothing moves. Prints the track theme it used. |
 | `benchmark` | `python main.py benchmark` | Races 10 scenarios (tracks × noise) and writes a metrics table to `outputs/benchmark/`. |
 | `tune` | `python main.py tune --trials 20` | Random search over the PID gains in the simulator, checked on held-out tracks. Saves `outputs/tuned_pid.json` (use it with `--pid`). |
-| `calibrate` | `python main.py calibrate --input videos/<file>.mp4` | HSV and ROI sliders, with the road mask next to the overlay. **S** saves `outputs/calibrated_vision.json` (use it with `--vision-config`). Also works on the live stream with `--url`. |
-| `live` | `python main.py live --max-throttle 0x8A` | Drives the **real car** over WiFi. See the [race-day checklist](#-race-day-checklist-live-mode). |
+| `calibrate` | `python main.py calibrate --input videos/<file>.mp4` | HSV and ROI sliders, with the road mask next to the overlay. The HSV sliders set the road surface of the active theme (navy asphalt or white mat). **S** saves `outputs/calibrated_vision.json`, including `track_theme` (use it with `--vision-config`). Also works on the live stream with `--url`. |
+| `live` | `python main.py live --max-throttle 0x8A --track-theme light` | Drives the **real car** over WiFi. See the [race-day checklist](#-race-day-checklist-live-mode). |
+
+**Track theme** (`video-overlay`, `live`, `calibrate`): `--track-theme auto | dark | light`.
+- `dark`: a navy road with a **white** dashed center line (the original play-mat).
+- `light`: a **white** road with a **black** dashed center line and solid black edge lines (`videos/white_track.mp4`).
+- `auto` (the default): decides over the first second (25 frames) by majority vote, prints its choice and then locks it.
+- A `--vision-config` JSON keeps the theme it was calibrated with.
+- **In a live demo, pass the theme explicitly.** If the stream starts while the car is in someone's hand, `auto` could lock onto the wrong theme for the whole run.
 
 Tracks: `oval`, `stadium`, `bean`, `playmat`, `random:<seed>`, or your own `track.json`. `playmat` copies the real assignment mat: an outer loop plus an inner S made of a 180° **left** hairpin and a 180° **right** hairpin (22 cm radius), a right/left chicane, and red/white kerbs on the sharp curves. It is the only preset with sharp right turns.
 
@@ -76,6 +83,11 @@ Every box is an abstract interface in [`src/interfaces/`](src/interfaces/), inje
 * **Vision** ([cv_lane_detector.py](src/vision/cv_lane_detector.py)):
   - Masks the dark navy asphalt in the lower ~45 % of the frame, with HSV ranges measured on the real videos. White dashes and glare between asphalt count as road.
   - Finds the **white dashes of the center line**: unsaturated blobs ~2.3× brighter than the frame's own asphalt, with asphalt on both sides, and sized like a dash at their depth (edge lines, glare and mat texture are rejected).
+  - **Light theme** (white mat): the road is the white surface, and the dashes are dark blobs inside it.
+    - Solid black edge lines are rejected as too long for a dash. They stay road borders, because the mat continues past them.
+    - The line is built from the dashes alone.
+    - A frame counts as found only with at least 2 scanline dashes and at least 45 % white in view, so walls and hands are rejected.
+    - The dark-theme code path is unchanged: the 3 original `log.csv` files are byte-identical.
   - Walks 28 scanlines bottom-up. Where a dash crosses a scanline the center is the dash centroid. In the gaps between dashes it uses the middle of the road, shifted onto the dash line. If only one road edge is visible, the other is estimated from perspective.
   - Where the scanlines stop (sharp bend, a road running sideways across the image), it hops from dash to dash in 2D.
   - A straight-line fit gives the near and look-ahead offsets in [−1, 1] for steering. The drawn line is a smooth curve along the arc length through all points, so it can bend sideways.
@@ -107,13 +119,21 @@ Every box is an abstract interface in [`src/interfaces/`](src/interfaces/), inje
 
 **10/10 pass**, with zero off-track events. The left-turning loops get 7–9 clean laps per minute. `playmat` gets 4: its 22 cm hairpins force the car to slow down. On `playmat` the car cuts ~1.1 cm toward the inside on both left and right curves (worst 2.3 cm, limit 5.5 cm), so steering is symmetric.
 
-**Real FPV videos** (`python main.py video-overlay`, 1920×1080):
+**Real FPV videos** (`python main.py video-overlay`):
 
 | Video | Frames | Lane found | On the dashes | Latency mean / p95 |
 |---|---|---|---|---|
 | `2026110811243200.mp4` → `outputs/video_1` | 893 | 98.5 % | 88.0 % | 8.6 / 13.3 ms |
 | `2026110811251900.mp4` → `outputs/video_2` | 712 | 97.9 % | 89.6 % | 7.6 / 12.5 ms |
 | `2026110811270800.mp4` → `outputs/video_3` | 736 | 98.5 % | 77.9 % | 7.9 / 12.3 ms |
+| `white_track.mp4` (848×478, **light** theme) → `outputs/video_4` | 818 | 83.6 % | 83.6 % | 3.5 / 4.9 ms |
+
+Videos 1–3 are 1920×1080 navy play-mat footage.
+
+On `white_track`, `auto` picked **light** (25/25 frames):
+- **Driving sections:** straight 98.6 %, S-curve 94.5 %, frames 381–650 99.3 %.
+- **Hand-held section** (frames 695–765, camera lifted off the mat): **0 %** found, reported as LANE LOST rather than a made-up line.
+- **The rest of the lost frames:** the camera looking away from its lane (651–694), and a hand in front of the lens while the car was put back down (766–800).
 
 `overlay.mp4` is written at the exact source FPS with the same frame count as `log.csv`.
 

@@ -4,7 +4,7 @@
     python main.py simulate --track oval --display
     python main.py benchmark
     python main.py tune --trials 20
-    python main.py live --max-throttle 0x8C          # the real car (start gently!)
+    python main.py live --max-throttle 0x8C --track-theme light   # the real car (start gently!)
     python main.py calibrate --input videos/2026110811243200.mp4   # race-day colour tuning
 
 Run ``python main.py <mode> --help`` for all options of a mode.
@@ -28,7 +28,7 @@ from src.io.data_logger import DataLogger
 from src.io.overlay_renderer import OverlayRenderer
 from src.io.video_sources import DEFAULT_RTSP_URL, FileVideoSource, LiveStreamVideoSource, SimVideoSource
 from src.vision.calibrator import VisionCalibrator
-from src.vision.cv_lane_detector import CVLaneDetector, LaneDetectorConfig
+from src.vision.cv_lane_detector import THEMES, CVLaneDetector, LaneDetectorConfig
 
 
 def load_pid(path: str | None) -> PIDConfig:
@@ -38,6 +38,15 @@ def load_pid(path: str | None) -> PIDConfig:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     known = {f.name for f in fields(PIDConfig)}
     return PIDConfig(**{k: v for k, v in data.items() if k in known})
+
+
+def load_vision(args: argparse.Namespace) -> LaneDetectorConfig:
+    """Detector settings: ``--vision-config`` (if any), with ``--track-theme`` on top.
+
+    Without either flag the theme is ``auto``; a calibrated JSON keeps its own theme.
+    """
+    cfg = LaneDetectorConfig.load(args.vision_config)
+    return cfg.with_theme(args.track_theme or (None if args.vision_config else "auto"))
 
 
 def print_summary(stats: LoopStats, out_dir: str | None, source_fps: float) -> None:
@@ -53,12 +62,13 @@ def cmd_video_overlay(args: argparse.Namespace) -> None:
     source = FileVideoSource(args.input, max_frames=args.max_frames)
     out_dir = args.out or str(Path("outputs") / Path(args.input).stem)
     logger = DataLogger(out_dir, fps=source.get_fps(), video_scale=args.video_scale)
-    detector = CVLaneDetector(LaneDetectorConfig.load(args.vision_config))
+    detector = CVLaneDetector(load_vision(args))
     loop = AutonomousLoop(source, detector, PIDController(load_pid(args.pid)), MockActuator(),
                           OverlayRenderer(), logger, display=args.display)
     print(f"processing {args.input} ({source.frame_count()} frames @ {source.get_fps():.2f} fps) ...")
     stats = loop.run()
     print_summary(stats, out_dir, source.get_fps())
+    print(f"track theme      : {detector.theme_summary()}")
 
 
 def cmd_simulate(args: argparse.Namespace) -> None:
@@ -87,7 +97,7 @@ def cmd_live(args: argparse.Namespace) -> None:
     logger = None if args.no_record else DataLogger(out_dir, fps=source.get_fps(),
                                                      video_scale=args.video_scale)
     print("Driving autonomously. Press Q in the video window (or Ctrl+C) to STOP the car.")
-    detector = CVLaneDetector(LaneDetectorConfig.load(args.vision_config))
+    detector = CVLaneDetector(load_vision(args))
     loop = AutonomousLoop(source, detector, PIDController(load_pid(args.pid)), actuator,
                           OverlayRenderer(), logger, display=not args.headless)
     try:
@@ -95,6 +105,7 @@ def cmd_live(args: argparse.Namespace) -> None:
     except KeyboardInterrupt:
         stats = loop.stats  # loop.run() already stopped the car in its finally-block
     print_summary(stats, out_dir if logger else None, source.get_fps())
+    print(f"track theme      : {detector.theme_summary()}")
 
 
 def cmd_calibrate(args: argparse.Namespace) -> None:
@@ -103,7 +114,7 @@ def cmd_calibrate(args: argparse.Namespace) -> None:
         open_source = partial(FileVideoSource, args.input)
     else:
         open_source = partial(LiveStreamVideoSource, args.url or DEFAULT_RTSP_URL)
-    start = LaneDetectorConfig.load(args.vision_config)
+    start = load_vision(args)
     print("Move the sliders until only the road is white in the mask. S = save, SPACE = pause, Q = quit.")
     VisionCalibrator(open_source, args.save, start).run()
 
@@ -141,6 +152,9 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--display", action="store_true", help="show the overlay while processing")
     v.add_argument("--pid", help="JSON file with PID settings (from 'tune')")
     v.add_argument("--vision-config", help="JSON file with detector settings (from 'calibrate')")
+    v.add_argument("--track-theme", choices=THEMES,
+                   help="dark = navy road + white dashes, light = white road + black dashes, "
+                        "auto = decide from the first second (default; a --vision-config keeps its own)")
     v.set_defaults(func=cmd_video_overlay)
 
     s = sub.add_parser("simulate", help="drive the simulated car")
@@ -171,12 +185,18 @@ def build_parser() -> argparse.ArgumentParser:
                     help="scale of recorded videos (smaller = less CPU while driving)")
     lv.add_argument("--pid")
     lv.add_argument("--vision-config", help="JSON file with detector settings (from 'calibrate')")
+    lv.add_argument("--track-theme", choices=THEMES,
+                   help="dark = navy road + white dashes, light = white road + black dashes, "
+                        "auto = decide from the first second (default; a --vision-config keeps its own)")
     lv.set_defaults(func=cmd_live)
 
     c = sub.add_parser("calibrate", help="tune the road colours / ROI with sliders (race day)")
     c.add_argument("--input", help="video file to calibrate on (looped)")
     c.add_argument("--url", help=f"live stream to calibrate on (default {DEFAULT_RTSP_URL})")
     c.add_argument("--vision-config", help="start from this JSON instead of the defaults")
+    c.add_argument("--track-theme", choices=THEMES,
+                   help="dark = navy road + white dashes, light = white road + black dashes, "
+                        "auto = decide from the first second (default; a --vision-config keeps its own)")
     c.add_argument("--save", default="outputs/calibrated_vision.json")
     c.set_defaults(func=cmd_calibrate)
 

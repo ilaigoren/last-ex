@@ -3,6 +3,10 @@
 Lighting and the mat can differ on race day. ``python main.py calibrate``
 shows the road mask next to the overlay while you move six HSV sliders and
 the ROI slider. Keys: S = save, SPACE = pause/resume, Q/Esc = quit.
+
+The HSV sliders set the road surface of the active track theme: the navy asphalt
+range (``dark``) or the white mat range (``light``). With ``auto`` the theme is
+decided on the first second of video first, and the saved JSON records it.
 """
 
 from __future__ import annotations
@@ -29,12 +33,30 @@ PREVIEW_WIDTH = 640
 def config_from_sliders(base: LaneDetectorConfig, values: tuple) -> LaneDetectorConfig:
     """Seven slider values -> a new detector config (pure function, easy to test)."""
     h_lo, s_lo, v_lo, h_hi, s_hi, v_hi, roi = (int(v) for v in values)
-    return replace(base, asphalt_lower=(h_lo, s_lo, v_lo), asphalt_upper=(h_hi, s_hi, v_hi),
-                   roi_top=max(5, roi) / 100.0)
+    lower, upper = (h_lo, s_lo, v_lo), (h_hi, s_hi, v_hi)
+    if base.track_theme == "light":
+        return replace(base, light_lower=lower, light_upper=upper, roi_top=max(5, roi) / 100.0)
+    return replace(base, asphalt_lower=lower, asphalt_upper=upper, roi_top=max(5, roi) / 100.0)
 
 
 def sliders_from_config(cfg: LaneDetectorConfig) -> tuple:
-    return (*cfg.asphalt_lower, *cfg.asphalt_upper, int(round(cfg.roi_top * 100)))
+    lower, upper = ((cfg.light_lower, cfg.light_upper) if cfg.track_theme == "light"
+                    else (cfg.asphalt_lower, cfg.asphalt_upper))
+    return (*lower, *upper, int(round(cfg.roi_top * 100)))
+
+
+def resolve_theme(config: LaneDetectorConfig, source: VideoSource) -> LaneDetectorConfig:
+    """``auto`` -> the theme the detector locks onto over the first frames of ``source``."""
+    if config.track_theme != "auto":
+        return config
+    detector = CVLaneDetector(config)
+    for _ in range(config.auto_theme_frames):
+        packet = source.read_frame()
+        if packet is None:
+            break
+        detector.detect(packet.image)
+    print(f"track theme: {detector.theme_summary()}")
+    return config.with_theme(detector.theme)
 
 
 def side_by_side(frame: np.ndarray, detector: CVLaneDetector, renderer: OverlayRenderer,
@@ -71,6 +93,9 @@ class VisionCalibrator:
         self.renderer = OverlayRenderer()
 
     def run(self) -> LaneDetectorConfig:
+        source = self.open_source()
+        self.config = resolve_theme(self.config, source)  # the sliders edit one theme's range
+        source.release()
         cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
         for (name, maximum), value in zip(SLIDERS, sliders_from_config(self.config)):
             cv2.createTrackbar(name, WINDOW, int(value), maximum, lambda _v: None)
