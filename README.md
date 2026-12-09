@@ -31,7 +31,7 @@ python main.py simulate --track bean --display                     # watch the s
 python main.py video-overlay --input videos/2026110811243200.mp4   # run on a real FPV video
 ```
 
-Each run writes to `outputs/<name>/`: `original.mp4`, `overlay.mp4` and `log.csv`.
+Each run writes to `outputs/<name>/`: `original.mp4`, `overlay.mp4` and `log.csv`. The videos are web-playable H.264 (`libx264`, CRF 28, `yuv420p`), at most 960 px wide (1080p → 960×540). They have exactly one frame per `log.csv` row, at the exact source FPS. This needs `imageio-ffmpeg` (in `requirements.txt`, ships its own ffmpeg); without it, OpenCV's larger `mp4v` is used. Only `overlay.mp4` is committed to the repo; `original.mp4` is a local copy of the input.
 
 ## 🎮 CLI modes
 
@@ -135,7 +135,7 @@ On `white_track`, `auto` picked **light** (25/25 frames):
 - **Hand-held section** (frames 695–765, camera lifted off the mat): **0 %** found, reported as LANE LOST rather than a made-up line.
 - **The rest of the lost frames:** the camera looking away from its lane (651–694), and a hand in front of the lens while the car was put back down (766–800).
 
-`overlay.mp4` is written at the exact source FPS with the same frame count as `log.csv`.
+`overlay.mp4` is written at the exact source FPS with the same frame count as `log.csv`, as H.264 of ~3–5 MB that plays in GitHub's web UI.
 
 Most "lane lost" frames are ones where the human driver pointed the car at a wall or off the mat. The full report, with tuning results and conclusions, is in [docs/results_summary.md](docs/results_summary.md).
 

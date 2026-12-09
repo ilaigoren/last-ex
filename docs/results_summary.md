@@ -55,12 +55,12 @@ means more laps. The derivative gain is what keeps faster driving stable.
 
 ## 2. Real FPV videos (`python main.py video-overlay --input videos/<file>.mp4`)
 
-| Video | Frames | FPS (source = overlay) | Lane found | On the dashes | Latency mean / p95 | Processing speed (incl. 2× 1080p encoding) | Outputs |
+| Video | Frames | FPS (source = overlay) | Lane found | On the dashes | Latency mean / p95 | Processing speed (incl. encoding both videos, H.264 ≤ 960 px) | Outputs |
 |---|---|---|---|---|---|---|---|
-| `2026110811243200.mp4` → `outputs/video_1` | 893 | 25.02 | 98.5 % | 88.0 % | 8.6 / 13.3 ms | 17.4 fps | original.mp4, overlay.mp4, log.csv |
-| `2026110811251900.mp4` → `outputs/video_2` | 712 | 24.96 | 97.9 % | 89.6 % | 7.6 / 12.5 ms | 19.1 fps | ✓ |
-| `2026110811270800.mp4` → `outputs/video_3` | 736* | 24.81 | 98.5 % | 77.9 % | 7.9 / 12.3 ms | 17.2 fps | ✓ |
-| `white_track.mp4` → `outputs/video_4` (848×478, light theme) | 818 | 25.04 | 83.6 % | 83.6 % | 3.5 / 4.9 ms | 172.9 fps | ✓ |
+| `2026110811243200.mp4` → `outputs/video_1` | 893 | 25.02 | 98.5 % | 88.0 % | 8.6 / 13.3 ms | 60.4 fps | original.mp4, overlay.mp4, log.csv |
+| `2026110811251900.mp4` → `outputs/video_2` | 712 | 24.96 | 97.9 % | 89.6 % | 7.6 / 12.5 ms | 53.2 fps | ✓ |
+| `2026110811270800.mp4` → `outputs/video_3` | 736* | 24.81 | 98.5 % | 77.9 % | 7.9 / 12.3 ms | 55.6 fps | ✓ |
+| `white_track.mp4` → `outputs/video_4` (848×478, light theme) | 818 | 25.04 | 83.6 % | 83.6 % | 3.5 / 4.9 ms | 111.3 fps | ✓ |
 
 "On the dashes" = frames whose trace is anchored on at least two center-line dashes (white on videos 1–3, black on
 video 4). In the light theme a frame only counts as found when this holds, so both columns are equal.
@@ -68,7 +68,12 @@ video 4). In the light theme a frame only counts as found when this holds, so bo
 \* The file header says 739 frames, but only 736 can be decoded (container quirk). All 736 are processed and logged.
 
 Checks:
-* Both output videos keep the source resolution (1920×1080) and FPS, and have the **same frame count as the CSV**.
+* Both output videos keep the source FPS **exactly** and have the **same frame count as the CSV**: one encoded frame per
+  row, with `-fps_mode passthrough` so ffmpeg never drops or duplicates one. They are H.264 (CRF 28, `yuv420p`, faststart),
+  capped at 960 px wide (1920×1080 → 960×540; 848×478 and 640×360 unchanged).
+  * **Size:** about 10–14× smaller than the old full-resolution `mp4v` files, and they play in browsers and GitHub's web UI.
+  * **Choosing the CRF:** measured on the 1080p hand-held videos, CRF 26 gave 5.5–6.7 MB per file and CRF 28 gave 4.4–5.4 MB.
+    The HUD text stays sharp at 28.
 * `log.csv` has the header `time,frame,wheel,speed`. `time = frame / fps` (synchronised with the video), Wheel stays within 0…100 (50 = straight) and Speed within 0…100.
 * Latency is about **3–5× below** the 40 ms frame budget at 25 fps (~8 ms mean, ~13 ms p95).
 * The yellow line rides on the **white dashed center line**: on each scanline the center is the dash centroid,

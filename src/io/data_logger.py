@@ -11,6 +11,9 @@ CSV format (one row per processed frame, synchronised with the videos):
 * ``wheel`` - steering in % (0 = full left, 50 = straight, 100 = full right)
 * ``speed`` - throttle in % (0 = stop, 100 = full forward; never negative)
 
+Videos are small, web-playable H.264 capped at 960 px wide (see ``video_writer``),
+with exactly one video frame per CSV row in both files.
+
 Writing video is slow, so frames go into a queue and a background thread
 encodes them. The control loop never waits for the disk (unless the queue is
 full, in which case it blocks briefly instead of dropping frames - dropping
@@ -28,6 +31,7 @@ from typing import Optional
 import cv2
 import numpy as np
 
+from src.io.video_writer import MAX_WIDTH, VideoWriter
 from src.models.data_models import ControlCommand, FramePacket
 
 CSV_HEADER = ["time", "frame", "wheel", "speed"]
@@ -37,13 +41,14 @@ _STOP = object()
 class DataLogger:
     def __init__(self, output_dir: str, fps: float, save_original: bool = True,
                  save_overlay: bool = True, queue_size: int = 32,
-                 video_scale: float = 1.0) -> None:
+                 video_scale: float = 1.0, max_width: int = MAX_WIDTH) -> None:
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.fps = float(fps)
         self.save_original = save_original
         self.save_overlay = save_overlay
         self.video_scale = video_scale
+        self.max_width = max_width
         self.csv_path = self.output_dir / "log.csv"
         self.original_path = self.output_dir / "original.mp4"
         self.overlay_path = self.output_dir / "overlay.mp4"
@@ -75,7 +80,10 @@ class DataLogger:
         self._queue.put(_STOP)
         self._thread.join()
         for writer in self._writers.values():
-            writer.release()
+            try:
+                writer.release()
+            except BaseException as exc:  # e.g. ffmpeg failed: still close the rest
+                self._error = self._error or exc
         self._csv_file.close()
         if self._error is not None:
             raise RuntimeError("data logger failed") from self._error
@@ -111,9 +119,5 @@ class DataLogger:
                                interpolation=cv2.INTER_AREA)
         writer = self._writers.get(key)
         if writer is None:
-            h, w = frame.shape[:2]
-            writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), self.fps, (w, h))
-            if not writer.isOpened():
-                raise IOError(f"cannot open video writer for {path}")
-            self._writers[key] = writer
+            writer = self._writers[key] = VideoWriter(str(path), self.fps, max_width=self.max_width)
         writer.write(frame)

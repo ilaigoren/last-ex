@@ -1,5 +1,6 @@
 # Runtime
 opencv-python>=4.8
 numpy>=1.24
+imageio-ffmpeg>=0.4   # bundled ffmpeg: small H.264 output videos (optional, falls back to OpenCV mp4v)
 # Tests
 pytest>=7.0

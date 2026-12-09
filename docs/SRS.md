@@ -62,7 +62,7 @@ The same software must also run on recorded FPV videos (offline evaluation) and 
 * **Car control:** UDP `172.16.11.1:23458`. Packet `ca 47 d5 00 00 00 00 00 66 SS TT 80 00 00 CC 99`,
   where `SS` = steering (0x40 = Wheel 0 % … 0x80 = 50 % … 0xC0 = 100 %), `TT` = throttle (0x80 = stop, higher = forward),
   `CC` = SS ^ TT ^ byte 11.
-* **Files:** `.mp4` input and output (mp4v), `log.csv`, `benchmark.json/.csv`, `tuned_pid.json`.
+* **Files:** `.mp4` input; `.mp4` output as H.264 ≤ 960 px wide via `imageio-ffmpeg` (OpenCV `mp4v` fallback), `log.csv`, `benchmark.json/.csv`, `tuned_pid.json`.
 
 ## 7. Constraints and assumptions
 * The track has a dark road with white markings on a lighter background (as in the course videos).
