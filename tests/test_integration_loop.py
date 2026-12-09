@@ -118,3 +118,64 @@ def test_rc_stop_can_be_called_twice():
     rc.stop()                              # no exception, no packets on the closed socket
     rc.send_command(ControlCommand(0, 50))  # ignored after stop
     assert rc.packets_sent == sent
+
+
+# ---------------------------------------------------------------- display pacing
+def _run_with_fake_window(monkeypatch, display, realtime, keys=()):
+    """Run 10 sim frames, recording every waitKey delay instead of opening a window."""
+    import time
+
+    import src.engine.autonomous_loop as loop_module
+    delays, pressed = [], list(keys)
+
+    def fake_wait_key(ms):  # behaves like cv2.waitKey: blocks for ms, returns the key (-1 = none)
+        delays.append(ms)
+        time.sleep(ms / 1000.0)
+        return pressed.pop(0) if pressed else -1
+
+    monkeypatch.setattr(loop_module.cv2, "imshow", lambda *a: None)
+    monkeypatch.setattr(loop_module.cv2, "destroyAllWindows", lambda: None)
+    monkeypatch.setattr(loop_module.cv2, "waitKey", fake_wait_key)
+    sim = FPVSimulator(Track.oval())
+    stats = AutonomousLoop(SimVideoSource(sim, duration_s=10 / 25), CVLaneDetector(), PIDController(),
+                           SimActuator(sim), OverlayRenderer(), display=display, realtime=realtime).run()
+    return delays, stats
+
+
+def test_pacer_targets_one_period_per_frame_minus_processing_time():
+    from src.engine.autonomous_loop import _RealTimePacer
+    now = [100.0]
+    pacer = _RealTimePacer(0.04, clock=lambda: now[0])
+    assert pacer.delay_ms() == 40          # first frame: a full period
+    now[0] += 0.015                        # clock only 15 ms later (the 40 ms wait was cut short)
+    assert pacer.delay_ms() == 65          # still aims for the absolute deadline t0 + 80 ms
+    now[0] = 100.0 + 0.08 + 0.035          # the waits really happened; 35 ms processing
+    assert pacer.delay_ms() == 5           # frame 3 is due at t0 + 120 ms
+    now[0] = 100.0 + 0.125                 # 5 ms late (slower than real time)
+    assert pacer.delay_ms() == 35          # absolute schedule: catches up, no drift
+    now[0] = 100.0 + 5.0                   # stalled for seconds (window dragged)
+    assert pacer.delay_ms() == 40          # restart the schedule instead of racing
+
+
+def test_display_realtime_paces_frames_at_25_fps(monkeypatch):
+    delays, stats = _run_with_fake_window(monkeypatch, display=True, realtime=True)
+    assert len(delays) == stats.frames == 10
+    assert all(1 <= d <= 40 for d in delays)
+    assert sum(delays) > 10 * 40 * 0.5     # most of each 40 ms frame is spent waiting
+    assert 0.35 < stats.wall_time_s < 0.6  # 10 frames at 25 fps = 0.4 s of real time
+
+
+def test_display_fast_does_not_wait(monkeypatch):
+    delays, _ = _run_with_fake_window(monkeypatch, display=True, realtime=False)
+    assert delays and set(delays) == {1}
+
+
+def test_headless_never_calls_waitkey_even_if_realtime_requested(monkeypatch):
+    delays, stats = _run_with_fake_window(monkeypatch, display=False, realtime=True)
+    assert delays == [] and stats.frames == 10
+
+
+def test_q_and_esc_quit_immediately_in_realtime_mode(monkeypatch):
+    for key in (ord("q"), 27):
+        delays, stats = _run_with_fake_window(monkeypatch, display=True, realtime=True, keys=[-1, -1, key])
+        assert stats.frames == 3 and len(delays) == 3

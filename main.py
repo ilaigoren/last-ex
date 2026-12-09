@@ -68,7 +68,8 @@ def cmd_simulate(args: argparse.Namespace) -> None:
     logger = DataLogger(out_dir, fps=sim.camera.fps) if out_dir else None
     loop = AutonomousLoop(SimVideoSource(sim, args.duration), CVLaneDetector(),
                           PIDController(load_pid(args.pid)), SimActuator(sim),
-                          OverlayRenderer(), logger, display=args.display)
+                          OverlayRenderer(), logger, display=args.display,
+                          realtime=not args.fast)  # pacing only applies with --display
     stats = loop.run()
     st = sim.stats
     print_summary(stats, out_dir, sim.camera.fps)
@@ -149,7 +150,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--seed", type=int, default=0)
     s.add_argument("--out", help="output folder (default outputs/sim_<track>)")
     s.add_argument("--no-record", action="store_true")
-    s.add_argument("--display", action="store_true")
+    s.add_argument("--display", action="store_true",
+                   help="watch the race in real time (1x, 25 fps); Q or ESC quits")
+    s.add_argument("--fast", action="store_true", help="with --display: play as fast as the CPU allows")
     s.add_argument("--pid")
     s.set_defaults(func=cmd_simulate)
 

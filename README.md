@@ -37,7 +37,7 @@ Each run writes to `outputs/<name>/`: `original.mp4`, `overlay.mp4` and `log.csv
 
 | Mode | Example | What it does |
 |---|---|---|
-| `simulate` | `python main.py simulate --track oval --noise 1 --display` | Races the simulated car for 60 s and prints laps, lap times and off-track events. `--noise 1` adds camera noise and glare. |
+| `simulate` | `python main.py simulate --track oval --noise 1 --display` | Races the simulated car for 60 s and prints laps, lap times and off-track events. `--noise 1` adds camera noise and glare. `--display` plays in real time (1×, 25 fps, so a 60 s race takes ~60 s; Q/ESC quits); add `--fast` to watch at full CPU speed. Without `--display` it never waits. |
 | `video-overlay` | `python main.py video-overlay --input videos/<file>.mp4` | Runs the full pipeline on a recorded FPV video and writes the overlay video and `log.csv`. Nothing moves. |
 | `benchmark` | `python main.py benchmark` | Races 10 scenarios (tracks × noise) and writes a metrics table to `outputs/benchmark/`. |
 | `tune` | `python main.py tune --trials 20` | Random search over the PID gains in the simulator, checked on held-out tracks. Saves `outputs/tuned_pid.json` (use it with `--pid`). |

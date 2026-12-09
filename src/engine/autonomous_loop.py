@@ -59,7 +59,9 @@ class AutonomousLoop:
     def __init__(self, source: VideoSource, detector: LaneDetector, controller: Controller,
                  actuator: CarActuator, renderer: Optional[OverlayRenderer] = None,
                  logger: Optional[DataLogger] = None, display: bool = False,
-                 on_frame: Optional[FrameCallback] = None) -> None:
+                 on_frame: Optional[FrameCallback] = None, realtime: bool = False) -> None:
+        """``realtime``: with ``display``, show frames at the source's FPS (1x speed) instead of
+        as fast as the CPU allows. Has no effect without ``display`` - headless runs never sleep."""
         self.source = source
         self.detector = detector
         self.controller = controller
@@ -68,6 +70,7 @@ class AutonomousLoop:
         self.logger = logger
         self.display = display
         self.on_frame = on_frame
+        self.realtime = realtime
         self.stats = LoopStats()
 
     def run(self, max_frames: Optional[int] = None) -> LoopStats:
@@ -76,6 +79,7 @@ class AutonomousLoop:
         fallback_dt = 1.0 / max(self.source.get_fps(), 1.0)
         prev_time: Optional[float] = None
         started = time.perf_counter()
+        pacer = _RealTimePacer(fallback_dt) if (self.display and self.realtime) else None
         try:
             while max_frames is None or stats.frames < max_frames:
                 packet = self.source.read_frame()
@@ -103,7 +107,8 @@ class AutonomousLoop:
                     self.logger.log(packet, command, overlay)
                 if self.display and overlay is not None:
                     cv2.imshow("Autonomous FPV - press Q to quit", _fit_to_screen(overlay))
-                    if (cv2.waitKey(1) & 0xFF) in (ord("q"), 27):
+                    delay_ms = pacer.delay_ms() if pacer is not None else 1
+                    if (cv2.waitKey(delay_ms) & 0xFF) in (ord("q"), 27):
                         break
         finally:
             # Whatever happens (end of video, error, Ctrl+C): leave the car stopped.
@@ -115,6 +120,30 @@ class AutonomousLoop:
             if self.display:
                 cv2.destroyAllWindows()
         return stats
+
+
+class _RealTimePacer:
+    """Says how long to wait so frame *n* is shown at ``start + n * period`` (1x speed).
+
+    The schedule is absolute, so the time spent processing each frame is absorbed and
+    waitKey's coarse timing does not accumulate drift. If the loop falls far behind
+    (e.g. the window was dragged), the schedule restarts instead of racing to catch up.
+    """
+
+    def __init__(self, period_s: float, clock: Callable[[], float] = time.perf_counter,
+                 max_lag_frames: int = 5) -> None:
+        self.period_s = period_s
+        self.clock = clock
+        self.max_lag_s = max_lag_frames * period_s
+        self.next_deadline: Optional[float] = None
+
+    def delay_ms(self) -> int:
+        now = self.clock()
+        if self.next_deadline is None or now - self.next_deadline > self.max_lag_s:
+            self.next_deadline = now  # first frame, or hopelessly late: restart the schedule
+        self.next_deadline += self.period_s
+        # waitKey(0) would block forever, so always wait at least 1 ms (also keeps Q/ESC responsive).
+        return max(1, int(round((self.next_deadline - now) * 1000.0)))
 
 
 def _fit_to_screen(frame: np.ndarray, max_width: int = 960) -> np.ndarray:
