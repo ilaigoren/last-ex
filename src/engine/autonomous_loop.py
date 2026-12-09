@@ -111,14 +111,22 @@ class AutonomousLoop:
                     if (cv2.waitKey(delay_ms) & 0xFF) in (ord("q"), 27):
                         break
         finally:
-            # Whatever happens (end of video, error, Ctrl+C): leave the car stopped.
-            self.actuator.stop()
-            stats.wall_time_s = time.perf_counter() - started
-            if self.logger is not None:
-                self.logger.close()
-            self.source.release()
-            if self.display:
-                cv2.destroyAllWindows()
+            # Whatever happens (end of video, error, Ctrl+C): leave the car stopped - first,
+            # before anything else can fail. The nested finally blocks make every cleanup step
+            # run even if an earlier one raises (e.g. the video encoder failed).
+            try:
+                self.actuator.stop()
+            finally:
+                stats.wall_time_s = time.perf_counter() - started
+                try:
+                    if self.logger is not None:
+                        self.logger.close()
+                finally:
+                    try:
+                        self.source.release()
+                    finally:
+                        if self.display:
+                            cv2.destroyAllWindows()
         return stats
 
 

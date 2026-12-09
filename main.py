@@ -59,11 +59,13 @@ def print_summary(stats: LoopStats, out_dir: str | None, source_fps: float) -> N
 
 
 def cmd_video_overlay(args: argparse.Namespace) -> None:
+    # Load the configs first: a typo in --vision-config / --pid must not truncate an existing log.csv.
+    detector = CVLaneDetector(load_vision(args))
+    controller = PIDController(load_pid(args.pid))
     source = FileVideoSource(args.input, max_frames=args.max_frames)
     out_dir = args.out or str(Path("outputs") / Path(args.input).stem)
     logger = DataLogger(out_dir, fps=source.get_fps(), video_scale=args.video_scale)
-    detector = CVLaneDetector(load_vision(args))
-    loop = AutonomousLoop(source, detector, PIDController(load_pid(args.pid)), MockActuator(),
+    loop = AutonomousLoop(source, detector, controller, MockActuator(),
                           OverlayRenderer(), logger, display=args.display)
     print(f"processing {args.input} ({source.frame_count()} frames @ {source.get_fps():.2f} fps) ...")
     stats = loop.run()
@@ -74,10 +76,11 @@ def cmd_video_overlay(args: argparse.Namespace) -> None:
 def cmd_simulate(args: argparse.Namespace) -> None:
     scenario = Scenario(args.track, args.duration, noise=args.noise, seed=args.seed)
     sim = make_simulator(scenario)
-    out_dir = None if args.no_record else (args.out or str(Path("outputs") / f"sim_{args.track.replace(':', '_')}"))
+    controller = PIDController(load_pid(args.pid))  # before the logger truncates an old log.csv
+    name = Path(args.track).stem if args.track.endswith(".json") else args.track.replace(":", "_")
+    out_dir = None if args.no_record else (args.out or str(Path("outputs") / f"sim_{name}"))
     logger = DataLogger(out_dir, fps=sim.camera.fps) if out_dir else None
-    loop = AutonomousLoop(SimVideoSource(sim, args.duration), CVLaneDetector(),
-                          PIDController(load_pid(args.pid)), SimActuator(sim),
+    loop = AutonomousLoop(SimVideoSource(sim, args.duration), CVLaneDetector(), controller, SimActuator(sim),
                           OverlayRenderer(), logger, display=args.display,
                           realtime=not args.fast)  # pacing only applies with --display
     stats = loop.run()
@@ -87,23 +90,46 @@ def cmd_simulate(args: argparse.Namespace) -> None:
           f"lap times {[round(t, 1) for t in st.lap_times_s]}, off-track events {st.off_track_events}")
 
 
+def throttle_byte(text: str) -> int:
+    """``--max-throttle``: a byte from 0x80 (stop) to 0xFF. Anything lower would mean REVERSE."""
+    try:
+        value = int(text, 0)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a number; write the byte in hex, e.g. 0x8C")
+    if not 0x80 <= value <= 0xFF:
+        raise argparse.ArgumentTypeError(
+            f"{text} = {value:#x} is outside 0x80 (stop) .. 0xFF; bytes below 0x80 drive in reverse. "
+            "Write it in hex, e.g. 0x8C (a plain 90 is decimal = 0x5a)")
+    return value
+
+
 def cmd_live(args: argparse.Namespace) -> None:
-    rc = RCConfig(car_ip=args.ip, control_port=args.port, max_throttle=int(args.max_throttle, 0),
+    # Everything that can fail on bad arguments happens before anything talks to the car.
+    rc = RCConfig(car_ip=args.ip, control_port=args.port, max_throttle=args.max_throttle,
                   invert_steering=args.invert_steering, dry_run=args.dry_run)
+    detector = CVLaneDetector(load_vision(args))
+    controller = PIDController(load_pid(args.pid))
     url = args.url or f"rtsp://{args.ip}/live/ch00_1"
     source = LiveStreamVideoSource(url)
-    actuator = RCActuator(rc)
     out_dir = args.out or str(Path("outputs") / "live")
-    logger = None if args.no_record else DataLogger(out_dir, fps=source.get_fps(),
-                                                     video_scale=args.video_scale)
-    print("Driving autonomously. Press Q in the video window (or Ctrl+C) to STOP the car.")
-    detector = CVLaneDetector(load_vision(args))
-    loop = AutonomousLoop(source, detector, PIDController(load_pid(args.pid)), actuator,
-                          OverlayRenderer(), logger, display=not args.headless)
+    actuator = None
     try:
-        stats = loop.run(max_frames=args.max_frames)
-    except KeyboardInterrupt:
-        stats = loop.stats  # loop.run() already stopped the car in its finally-block
+        actuator = RCActuator(rc)  # starts the heartbeat (stop + center until the first command)
+        logger = None if args.no_record else DataLogger(out_dir, fps=source.get_fps(),
+                                                         video_scale=args.video_scale)
+        loop = AutonomousLoop(source, detector, controller, actuator,
+                              OverlayRenderer(), logger, display=not args.headless)
+        print("Driving autonomously. Press Q in the video window (or Ctrl+C) to STOP the car.")
+        try:
+            stats = loop.run(max_frames=args.max_frames)
+        except KeyboardInterrupt:
+            stats = loop.stats  # loop.run() already stopped the car in its finally-block
+    finally:
+        # Normally loop.run() did both already (both are safe to repeat); this covers a
+        # failure or Ctrl+C before the loop started.
+        if actuator is not None:
+            actuator.stop()
+        source.release()
     print_summary(stats, out_dir if logger else None, source.get_fps())
     print(f"track theme      : {detector.theme_summary()}")
 
@@ -174,7 +200,8 @@ def build_parser() -> argparse.ArgumentParser:
     lv.add_argument("--ip", default="172.16.11.1")
     lv.add_argument("--port", type=int, default=23458)
     lv.add_argument("--url", help=f"video URL (default {DEFAULT_RTSP_URL})")
-    lv.add_argument("--max-throttle", default="0x8C", help="throttle byte at Speed 100%% (0x80 = stop)")
+    lv.add_argument("--max-throttle", default=0x8C, type=throttle_byte,
+                    help="throttle byte at Speed 100%%, in hex: 0x80 = stop .. 0xFF (default 0x8C)")
     lv.add_argument("--invert-steering", action="store_true", help="use if the car steers the wrong way")
     lv.add_argument("--dry-run", action="store_true", help="do not send UDP packets")
     lv.add_argument("--headless", action="store_true", help="no video window")
@@ -231,6 +258,9 @@ def main(argv: list[str] | None = None) -> int:
     except (ConnectionError, FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:  # the loop's finally-block already stopped the car and closed the files
+        print("interrupted", file=sys.stderr)
+        return 130
     return 0
 
 

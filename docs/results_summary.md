@@ -53,7 +53,7 @@ checked: |mean left| and |mean right| must stay within 5 mm of each other.
 The tuner finds that **speed is the main lever**: the detector and PID stay accurate at ~0.68 m/s, so more speed
 means more laps. The derivative gain is what keeps faster driving stable.
 
-## 2. Real FPV videos (`python main.py video-overlay --input videos/<file>.mp4`)
+## 2. Real FPV videos (`python main.py video-overlay --input videos/<file>.mp4 --out outputs/video_N`)
 
 | Video | Frames | FPS (source = overlay) | Lane found | On the dashes | Latency mean / p95 | Processing speed (incl. encoding both videos, H.264 ≤ 960 px) | Outputs |
 |---|---|---|---|---|---|---|---|
@@ -107,7 +107,8 @@ Checks:
 This video, uploaded by the lecturer, uses an inverted mat: a white road surface, a black dashed center line and solid black
 edge lines, on a dark floor, with other black track lines beyond the edges. On the frame's lower part, navy asphalt covers
 47–86 % on the original videos and white < 11 %. On this one, white covers a median 68 % and navy 5 %.
-`auto` votes over the first 25 frames and then locks, so it chose **dark** (25/25) on videos 1–3 and **light** (25/25) here.
+`auto` votes over the first 25 frames that show a mat and then locks, so it chose **dark** (25/25) on videos 1–3 and **light** (25/25) here.
+(Frames with < 15 % navy and < 45 % white do not vote; on these four videos every early frame shows ≥ 45 % navy or ≥ 74 % white, so all of them voted.)
 
 | Section (frames) | What happens | Lane found |
 |---|---|---|
@@ -157,8 +158,9 @@ Recordings: `outputs/live/original.mp4`, `overlay.mp4`, `log.csv`.
 * **Supporting a second mat colour scheme took only a new mask step.** The light theme builds the same road and dash masks
   from a white surface and black dashes, so the scanline tracer, dash chain, perspective model and PID are shared.
   The light theme needs stricter evidence (dashes and white coverage), because a white surface alone is ambiguous.
-* **Dependency injection** let one 25-line loop drive a recorded video, the simulator and the real car. Every
+* **Dependency injection** let one short loop drive a recorded video, the simulator and the real car. Every
   stage can be tested on its own.
 * **Remaining risks for race day:** fisheye distortion, motion blur at higher speed, WiFi latency, and the
   unknown throttle-byte → speed curve. Mitigations: start with a gentle `--max-throttle` and raise it step by
-  step; `--invert-steering` if needed; the lost-lane stop and the stop-on-exit safety are always active.
+  step (it must be a hex byte 0x80–0xFF; lower values, which mean reverse, are refused); `--invert-steering` if needed;
+  the lost-lane stop, the stop-on-exit and the 0.5 s dead-man switch (frozen stream) are always active.

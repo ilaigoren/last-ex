@@ -40,7 +40,7 @@ Default scenarios: `oval`, `stadium`, `bean`, `playmat`, `random:1`, `random:2`,
 `outputs/benchmark/benchmark.json` and `.csv`.
 
 ## 3. Test strategy
-Run everything with `python -m pytest` (about 1 minute, headless, no car or GPU needed).
+Run everything with `python -m pytest` (156 tests, about 40 s, headless, no car or GPU needed).
 
 | Level | File | What is checked |
 |---|---|---|
@@ -50,6 +50,7 @@ Run everything with `python -m pytest` (about 1 minute, headless, no car or GPU 
 | Unit: logging | `tests/test_data_logger.py` | **CSV header and format** `time,frame,wheel,speed` (wheel 0–100, 50 = straight); the HUD numbers refresh every 5 frames and show LANE LOST at once, while log.csv keeps the exact per-frame commands; videos and CSV have the same number of frames; the output video keeps the source FPS; file pipeline **time == frame / fps** |
 | Unit: simulator | `tests/test_simulator.py` | Tracks are closed and drivable; `playmat` has sharp **left and right** turns (the older presets only turn left), its curvature flips when mirrored, and only it draws red/white kerbs; JSON round-trip; straight-line physics; + wheel = right turn; zero speed = no motion; **off-track detection** counted once; lap counting; driving backwards does not count laps; render geometry (wall above, navy asphalt below); noise reproducible and bounded |
 | Integration | `tests/test_integration_loop.py` | **Sim → Vision → PID → Actuator → Logger** headless: a clean lap < 60 s, robust to noise and glare, **`playmat` left and right curves tracked symmetrically** (0 off-track, |mean error| within 5 mm), synchronised outputs, the car is always stopped on errors; RC packet protocol matches the starter code; byte mapping (Wheel 0/50/100 % → 0x40/0x80/0xC0), inversion and no reverse; `stop()` twice is safe |
+| Safety + robustness | `tests/test_live_safety.py` | `--max-throttle` / `RCConfig` refuse bytes below 0x80 (reverse) or above 0xFF, and the throttle byte is clamped even for a config edited later; the **dead-man switch** sends stop + center once commands are stale and resumes when they flow again; the live reader returns the **newest** frame and never releases the capture while a read is blocked; the loop stops the car on **Ctrl+C** and runs every cleanup step even if the logger fails; `live` stops the car if start-up fails after connecting; a bad `--vision-config` / `--pid` path never truncates an existing `log.csv`; an end-to-end `live --dry-run` on a video file; degenerate frames (1×1 px) and an ROI at the bottom edge are lost, not a crash; `auto` ignores off-mat frames; ffmpeg runs detached from the console's Ctrl+C and a dead ffmpeg is reaped with its pipes closed |
 | System: real data | `python main.py video-overlay` on `videos/*.mp4` | Valid overlay and CSV on real footage, latency within budget (see `results_summary.md`) |
 | Acceptance: race day | `python main.py live` | ≥ 1 clean lap < 60 s with the real car |
 
@@ -61,4 +62,6 @@ Run everything with `python -m pytest` (about 1 minute, headless, no car or GPU 
 * **Wrong run picked near the car** (dash or kerb splitting the road): tracking restarts from the next scanline.
 * **Road fills the whole row** (very close to the camera): the row is ignored, because it carries no lateral information.
 * **Inverted mat (light theme):** the white road continues past the black edge lines, so dark pixels are not bridged into the road (only accepted dashes are), blobs cut by the image border are not trusted as dashes, the line is built from scanline dashes only, and a frame without ≥ 2 of them or with < 45 % white in view is lost. This rejects hand-held shots of white walls and the thick curved edge line on the S-curve.
-* **Theme auto-detection:** decided once over the first 25 frames (1 s) by majority, then locked, so a moment of the camera pointing elsewhere cannot flip it.
+* **Theme auto-detection:** decided once by majority over the first 25 frames (1 s) that show a mat, then locked, so a moment of the camera pointing elsewhere cannot flip it. Frames with < 15 % navy and < 45 % white in the ROI (car in a hand, wall, floor) do not vote.
+* **Frozen live stream:** the RC heartbeat sends stop + center once no new command came for 0.5 s; after 5 s without a frame the run ends and the normal stop sequence runs.
+* **Wrong throttle byte:** `--max-throttle 90` (decimal = 0x5A, i.e. reverse) is refused with an error instead of driving backwards.

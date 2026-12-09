@@ -114,6 +114,7 @@ class LiveStreamVideoSource(VideoSource):
         self._cap = cv2.VideoCapture(source)
         self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         if not self._cap.isOpened():
+            self._cap.release()
             raise ConnectionError(
                 f"cannot open stream {url}. Is the computer on the car's WiFi? "
                 "Try the URL in VLC (Media > Open Network Stream) first."
@@ -132,18 +133,23 @@ class LiveStreamVideoSource(VideoSource):
 
     def _reader(self) -> None:
         failures = 0
-        while self._running:
-            ok, frame = self._cap.read()
-            if not ok:
-                failures += 1
-                if failures > 50:  # ~ a few seconds of silence: give up
-                    self._running = False
-                time.sleep(0.02)
-                continue
-            failures = 0
-            with self._lock:
-                self._frame = frame
-                self._frame_id += 1
+        try:
+            while self._running:
+                ok, frame = self._cap.read()
+                if not ok:
+                    failures += 1
+                    if failures > 50:  # ~ a few seconds of silence: give up
+                        self._running = False
+                    time.sleep(0.02)
+                    continue
+                failures = 0
+                with self._lock:
+                    self._frame = frame
+                    self._frame_id += 1
+        finally:
+            # Only this thread touches the capture once it runs: releasing it from another
+            # thread while read() is blocked on a dead RTSP stream can crash OpenCV.
+            self._cap.release()
 
     def read_frame(self) -> Optional[FramePacket]:
         deadline = time.monotonic() + self.timeout_s
@@ -167,7 +173,7 @@ class LiveStreamVideoSource(VideoSource):
         return self._running
 
     def release(self) -> None:
+        """Stop the reader; it releases the capture as soon as its current read() returns."""
         self._running = False
         if self._thread.is_alive():
             self._thread.join(timeout=1.0)
-        self._cap.release()

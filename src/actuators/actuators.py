@@ -75,6 +75,19 @@ class RCConfig:
     invert_steering: bool = False     # flip if "Wheel +" turns the car left
     heartbeat_hz: float = 20.0        # the car stops by itself if packets stop arriving
     dry_run: bool = False             # build packets but do not send them
+    # Dead-man switch: if no new command arrives for this long (video stream frozen, loop
+    # stuck), the heartbeat sends stop + center instead of repeating the last command.
+    command_timeout_s: float = 0.5
+
+    def __post_init__(self) -> None:
+        # Bytes below 0x80 mean REVERSE: e.g. "--max-throttle 90" is decimal 90 = 0x5A.
+        if not THROTTLE_STOP <= self.max_throttle <= 0xFF:
+            raise ValueError(f"max_throttle must be between 0x80 (stop) and 0xFF, got {self.max_throttle:#x} "
+                             f"({self.max_throttle}); write it in hex, e.g. 0x8C")
+        if not 0 <= self.steering_min <= CENTER <= self.steering_max <= 0xFF:
+            raise ValueError("steering bytes must satisfy 0 <= steering_min <= 0x80 <= steering_max <= 0xFF")
+        if self.heartbeat_hz <= 0 or self.command_timeout_s <= 0:
+            raise ValueError("heartbeat_hz and command_timeout_s must be positive")
 
 
 def build_packet(steering: int, throttle: int) -> bytes:
@@ -99,20 +112,31 @@ def command_to_bytes(command: ControlCommand, config: RCConfig) -> tuple:
         steering = CENTER + wheel / 100.0 * (config.steering_max - CENTER)
     else:
         steering = CENTER + wheel / 100.0 * (CENTER - config.steering_min)
-    # Speed is >= 0 by construction, so the throttle byte is never below STOP: no reverse.
+    # Speed is >= 0 and max_throttle >= STOP (checked by RCConfig), and the clamp below holds
+    # even for a config edited after creation: the throttle byte is never below STOP, no reverse.
     throttle = THROTTLE_STOP + command.speed / 100.0 * (config.max_throttle - THROTTLE_STOP)
-    return int(round(steering)), int(round(throttle))
+    steering = clamp(round(steering), config.steering_min, config.steering_max)
+    throttle = clamp(round(throttle), THROTTLE_STOP, max(THROTTLE_STOP, min(config.max_throttle, 0xFF)))
+    return int(steering), int(throttle)
 
 
 class RCActuator(CarActuator):
-    """Drives the real car. A heartbeat thread re-sends the current command at 20 Hz."""
+    """Drives the real car. A heartbeat thread re-sends the current command at 20 Hz.
+
+    The heartbeat is also a dead-man switch: when no new command came for
+    ``command_timeout_s`` (frozen video stream, stuck loop), it sends stop + center.
+    """
+
+    STOP_PACKET = build_packet(CENTER, THROTTLE_STOP)
 
     def __init__(self, config: Optional[RCConfig] = None) -> None:
         self.config = config or RCConfig()
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._lock = threading.Lock()
-        self._packet = build_packet(CENTER, THROTTLE_STOP)
+        self._packet = self.STOP_PACKET
+        self._last_command = time.monotonic()
         self.packets_sent = 0
+        self.watchdog_stops = 0  # heartbeats that sent stop because commands went stale
         self._running = True
         self._closed = False
         self._thread = threading.Thread(target=self._heartbeat, daemon=True)
@@ -128,6 +152,10 @@ class RCActuator(CarActuator):
         while self._running:
             with self._lock:
                 packet = self._packet
+                stale = time.monotonic() - self._last_command > self.config.command_timeout_s
+            if stale and packet != self.STOP_PACKET:
+                packet = self.STOP_PACKET
+                self.watchdog_stops += 1
             try:
                 self._send(packet)
             except OSError:
@@ -140,6 +168,7 @@ class RCActuator(CarActuator):
         packet = build_packet(*command_to_bytes(command, self.config))
         with self._lock:
             self._packet = packet
+            self._last_command = time.monotonic()
         try:
             self._send(packet)  # send right away too, don't wait for the heartbeat
         except OSError:
@@ -153,7 +182,7 @@ class RCActuator(CarActuator):
         if self._closed:
             return
         self._closed = True
-        stop_packet = build_packet(CENTER, THROTTLE_STOP)
+        stop_packet = self.STOP_PACKET
         with self._lock:
             self._packet = stop_packet
         self._running = False

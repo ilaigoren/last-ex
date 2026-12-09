@@ -50,7 +50,10 @@ def resolve_theme(config: LaneDetectorConfig, source: VideoSource) -> LaneDetect
     if config.track_theme != "auto":
         return config
     detector = CVLaneDetector(config)
-    for _ in range(config.auto_theme_frames):
+    # Off-mat frames do not vote, so read on until the vote locks (bounded: ~10 s of video).
+    for _ in range(10 * config.auto_theme_frames):
+        if detector.theme_locked:
+            break
         packet = source.read_frame()
         if packet is None:
             break

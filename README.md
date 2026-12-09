@@ -6,8 +6,8 @@ Camera → lane detection → steering & speed → car, with no human in the loo
 ![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)
 ![OpenCV](https://img.shields.io/badge/OpenCV-4.8%2B-5C3EE8?logo=opencv&logoColor=white)
 ![NumPy](https://img.shields.io/badge/NumPy-1.24%2B-013243?logo=numpy&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-62%2F62%20passing-brightgreen)
-![Benchmark](https://img.shields.io/badge/benchmark-8%2F8%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-156%2F156%20passing-brightgreen)
+![Benchmark](https://img.shields.io/badge/benchmark-10%2F10%20passing-brightgreen)
 
 ---
 
@@ -16,9 +16,9 @@ Camera → lane detection → steering & speed → car, with no human in the loo
 | | |
 |---|---|
 | ⚡ **Real-time** | ~3–7 ms per frame in simulation, ~8 ms per 1080p frame on real FPV video, against a 40 ms budget at 25 fps |
-| 🪶 **Lean (KISS)** | Only 3 packages: `opencv-python`, `numpy`, `pytest`. CPU only, no GPU, no training data |
+| 🪶 **Lean (KISS)** | 4 packages: `opencv-python`, `numpy`, `imageio-ffmpeg` (optional: small H.264 videos) and `pytest`. CPU only, no GPU, no training data |
 | 🧩 **Clean OOP** | 4 abstract interfaces (`VideoSource`, `LaneDetector`, `Controller`, `CarActuator`) with dependency injection: one loop drives a video, the simulator or the real car |
-| ✅ **Verified** | 73 automated unit and integration tests, and 10/10 benchmark scenarios passing with 0 off-track events |
+| ✅ **Verified** | 156 automated unit and integration tests, and 10/10 benchmark scenarios passing with 0 off-track events |
 
 **The task:** drive the most clean laps in 1 minute on a play-mat track. The passing bar is 1 full lap in under 60 s without leaving the track.
 
@@ -26,19 +26,19 @@ Camera → lane detection → steering & speed → car, with no human in the loo
 
 ```bash
 pip install -r requirements.txt
-python -m pytest                                                   # 62 tests
+python -m pytest                                                   # 156 tests
 python main.py simulate --track bean --display                     # watch the simulated car race
 python main.py video-overlay --input videos/2026110811243200.mp4   # run on a real FPV video
 ```
 
-Each run writes to `outputs/<name>/`: `original.mp4`, `overlay.mp4` and `log.csv`. The videos are web-playable H.264 (`libx264`, CRF 28, `yuv420p`), at most 960 px wide (1080p → 960×540). They have exactly one frame per `log.csv` row, at the exact source FPS. This needs `imageio-ffmpeg` (in `requirements.txt`, ships its own ffmpeg); without it, OpenCV's larger `mp4v` is used. Only `overlay.mp4` is committed to the repo; `original.mp4` is a local copy of the input.
+Each run writes to `outputs/<name>/`: `original.mp4`, `overlay.mp4` and `log.csv`. The videos are web-playable H.264 (`libx264`, CRF 28, `yuv420p`), at most 960 px wide (1080p → 960×540). They have exactly one frame per `log.csv` row, at the exact source FPS. This needs `imageio-ffmpeg` (in `requirements.txt`, ships its own ffmpeg); without it, OpenCV's larger `mp4v` is used. `*.mp4` is git-ignored: only the `overlay.mp4` files of `video_1`–`video_4` and `sim_playmat` are committed; `original.mp4` is a local copy of the input.
 
 ## 🎮 CLI modes
 
 | Mode | Example | What it does |
 |---|---|---|
 | `simulate` | `python main.py simulate --track oval --noise 1 --display` | Races the simulated car for 60 s and prints laps, lap times and off-track events. `--noise 1` adds camera noise and glare. `--display` plays in real time (1×, 25 fps, so a 60 s race takes ~60 s; Q/ESC quits); add `--fast` to watch at full CPU speed. Without `--display` it never waits. |
-| `video-overlay` | `python main.py video-overlay --input videos/<file>.mp4` | Runs the full pipeline on a recorded FPV video and writes the overlay video and `log.csv`. Nothing moves. Prints the track theme it used. |
+| `video-overlay` | `python main.py video-overlay --input videos/<file>.mp4` | Runs the full pipeline on a recorded FPV video and writes the overlay video and `log.csv` to `outputs/<file>/` (or `--out <folder>`). Nothing moves. Prints the track theme it used. |
 | `benchmark` | `python main.py benchmark` | Races 10 scenarios (tracks × noise) and writes a metrics table to `outputs/benchmark/`. |
 | `tune` | `python main.py tune --trials 20` | Random search over the PID gains in the simulator, checked on held-out tracks. Saves `outputs/tuned_pid.json` (use it with `--pid`). |
 | `calibrate` | `python main.py calibrate --input videos/<file>.mp4` | HSV and ROI sliders, with the road mask next to the overlay. The HSV sliders set the road surface of the active theme (navy asphalt or white mat). **S** saves `outputs/calibrated_vision.json`, including `track_theme` (use it with `--vision-config`). Also works on the live stream with `--url`. |
@@ -47,9 +47,9 @@ Each run writes to `outputs/<name>/`: `original.mp4`, `overlay.mp4` and `log.csv
 **Track theme** (`video-overlay`, `live`, `calibrate`): `--track-theme auto | dark | light`.
 - `dark`: a navy road with a **white** dashed center line (the original play-mat).
 - `light`: a **white** road with a **black** dashed center line and solid black edge lines (`videos/white_track.mp4`).
-- `auto` (the default): decides over the first second (25 frames) by majority vote, prints its choice and then locks it.
+- `auto` (the default): decides by majority vote over the first 25 frames (1 s) that show a mat, prints its choice and then locks it. Frames with neither enough navy road nor enough white mat (the car still in a hand, a wall, the floor) do not vote.
 - A `--vision-config` JSON keeps the theme it was calibrated with.
-- **In a live demo, pass the theme explicitly.** If the stream starts while the car is in someone's hand, `auto` could lock onto the wrong theme for the whole run.
+- **In a live demo, pass the theme explicitly** anyway: off-mat frames no longer vote, but a hand-held shot that happens to look like a mat still could, and a locked theme stays for the whole run.
 
 Tracks: `oval`, `stadium`, `bean`, `playmat`, `random:<seed>`, or your own `track.json`. `playmat` copies the real assignment mat: an outer loop plus an inner S made of a 180° **left** hairpin and a 180° **right** hairpin (22 cm radius), a right/left chicane, and red/white kerbs on the sharp curves. It is the only preset with sharp right turns.
 
@@ -66,7 +66,7 @@ flowchart LR
     C -.->|exact command| DL
 ```
 
-Every box is an abstract interface in [`src/interfaces/`](src/interfaces/), injected into a ~25-line [`AutonomousLoop`](src/engine/autonomous_loop.py).
+Every box is an abstract interface in [`src/interfaces/`](src/interfaces/), injected into one short [`AutonomousLoop`](src/engine/autonomous_loop.py).
 
 **Commands.** `Wheel` runs 0–100 %: 0 = full left, **50 = straight**, 100 = full right. `Speed` runs 0–100 % and never reverses.
 
@@ -123,10 +123,10 @@ Every box is an abstract interface in [`src/interfaces/`](src/interfaces/), inje
 
 | Video | Frames | Lane found | On the dashes | Latency mean / p95 |
 |---|---|---|---|---|
-| `2026110811243200.mp4` → `outputs/video_1` | 893 | 98.5 % | 88.0 % | 8.6 / 13.3 ms |
-| `2026110811251900.mp4` → `outputs/video_2` | 712 | 97.9 % | 89.6 % | 7.6 / 12.5 ms |
-| `2026110811270800.mp4` → `outputs/video_3` | 736 | 98.5 % | 77.9 % | 7.9 / 12.3 ms |
-| `white_track.mp4` (848×478, **light** theme) → `outputs/video_4` | 818 | 83.6 % | 83.6 % | 3.5 / 4.9 ms |
+| `2026110811243200.mp4` → `--out outputs/video_1` | 893 | 98.5 % | 88.0 % | 8.6 / 13.3 ms |
+| `2026110811251900.mp4` → `--out outputs/video_2` | 712 | 97.9 % | 89.6 % | 7.6 / 12.5 ms |
+| `2026110811270800.mp4` → `--out outputs/video_3` | 736 | 98.5 % | 77.9 % | 7.9 / 12.3 ms |
+| `white_track.mp4` (848×478, **light** theme) → `--out outputs/video_4` | 818 | 83.6 % | 83.6 % | 3.5 / 4.9 ms |
 
 Videos 1–3 are 1920×1080 navy play-mat footage.
 
@@ -135,7 +135,7 @@ On `white_track`, `auto` picked **light** (25/25 frames):
 - **Hand-held section** (frames 695–765, camera lifted off the mat): **0 %** found, reported as LANE LOST rather than a made-up line.
 - **The rest of the lost frames:** the camera looking away from its lane (651–694), and a hand in front of the lens while the car was put back down (766–800).
 
-`overlay.mp4` is written at the exact source FPS with the same frame count as `log.csv`, as H.264 of ~3–5 MB that plays in GitHub's web UI.
+`overlay.mp4` is written at the exact source FPS with the same frame count as `log.csv`, as H.264 of ~3–5.5 MB that plays in GitHub's web UI.
 
 Most "lane lost" frames are ones where the human driver pointed the car at a wall or off the mat. The full report, with tuning results and conclusions, is in [docs/results_summary.md](docs/results_summary.md).
 
@@ -146,21 +146,23 @@ Most "lane lost" frames are ones where the human driver pointed the car at a wal
    ```bash
    python main.py live --max-throttle 0x8A    # 0x80 = stop, 0x8A = the starter code's "gentle forward"
    ```
+   `--max-throttle` is a byte from `0x80` to `0xFF`, written in hex. Anything else is refused, because bytes below `0x80` drive in reverse (a plain `90` would be decimal 90 = `0x5A`).
 3. If the wheels steer the wrong way, add `--invert-steering`. To check the pipeline without sending packets, use `--dry-run`.
 4. For new lighting (such as the classroom) or a different mat, run `python main.py calibrate` first, then add `--vision-config outputs/calibrated_vision.json`.
 5. Put the car on the track and raise `--max-throttle` step by step.
-6. **Emergency stop:** press **Q** in the video window, or **Ctrl+C**. The car is always sent stop + center on exit, even after an error.
+6. **Emergency stop:** press **Q** in the video window, or **Ctrl+C**. The car is always sent stop + center on exit (10 packets over 0.5 s), even after an error or a failed start-up. Ctrl+C does not reach the video encoder, so the recording up to that moment is kept intact.
+7. **Dead-man switch:** if no new command is computed for 0.5 s (frozen video stream, stuck loop), the heartbeat sends stop + center instead of repeating the last command. After 5 s without a frame the run ends.
 
 The UDP protocol is unchanged from the course starter code and lives in [src/actuators/actuators.py](src/actuators/actuators.py):
 - 16-byte packet, with steering in byte 9, throttle in byte 10 and an XOR checksum in byte 14.
-- A 20 Hz heartbeat re-sends the current command.
+- A 20 Hz heartbeat re-sends the current command, or stop + center once commands are 0.5 s stale.
 - Wheel 0 / 50 / 100 % maps to steering byte 0x40 / 0x80 / 0xC0.
 
 ## 📁 Project layout
 
 ```
 main.py                         CLI: simulate | video-overlay | benchmark | tune | calibrate | live
-requirements.txt                opencv-python, numpy, pytest
+requirements.txt                opencv-python, numpy, imageio-ffmpeg, pytest
 src/
 ├── interfaces/                 VideoSource, LaneDetector, Controller, CarActuator (ABCs)
 ├── models/data_models.py       FramePacket, DetectionResult, ControlCommand, RaceMetrics
@@ -172,10 +174,10 @@ src/
 ├── actuators/actuators.py      Mock / Sim / RC (UDP) actuators
 ├── simulation/                 tracks + FPV simulator
 └── engine/                     autonomous loop, benchmark and tuning
-tests/                          62 unit + integration tests (pytest)
+tests/                          156 unit + integration tests (pytest)
 docs/                           SRS, simulator review, testing, results
 videos/                         real FPV course videos
-outputs/                        benchmark results, tuned PID, per-video log.csv
+outputs/                        benchmark results, tuned PID, per-run log.csv + overlay.mp4
 reference/my-car-control-master/   course starter code (car protocol reference)
 ```
 

@@ -35,7 +35,7 @@ The same software must also run on recorded FPV videos (offline evaluation) and 
 | FR-5 | Compute Speed % in [0, 100], slower in curves, and **never reverse**. | `test_never_reverses`, `test_speed_drops_in_curves_but_stays_in_range` |
 | FR-6 | On a lost lane, keep the last steering at low speed, then stop after a timeout. | `test_lost_lane_holds_steering_then_stops` |
 | FR-7 | Send commands to the real car using the starter-code UDP protocol (16 bytes, XOR checksum, 20 Hz heartbeat). | `test_rc_packet_protocol_matches_starter_code`, `test_rc_mapping_ranges_and_no_reverse` |
-| FR-8 | Always stop the car (stop + center) when the loop ends, including on errors and Ctrl+C. | `test_loop_always_stops_the_car_even_on_errors` |
+| FR-8 | Always stop the car (stop + center) when the loop ends, including on errors, Ctrl+C and a failed start-up; send stop + center when commands go stale for 0.5 s (frozen stream). Refuse throttle settings that would drive in reverse. | `test_loop_always_stops_the_car_even_on_errors`, `test_loop_stops_the_car_on_ctrl_c`, `test_cmd_live_stops_the_car_if_setup_fails_after_connecting`, `test_heartbeat_sends_stop_when_commands_stop_arriving`, `test_cli_max_throttle_rejects_reverse_and_garbage` |
 | FR-9 | Draw an overlay: the yellow detected center line (curved with the road) plus the "Wheel: XX%" and "Speed: YY%" HUD. | `video-overlay` runs on the real videos (`docs/results_summary.md`) |
 | FR-10 | Record the original video, the overlay video and `log.csv` with header `time,frame,wheel,speed` (wheel 0–100, 50 = straight), one row per frame, synchronised with the videos. | `test_data_logger.py` |
 | FR-11 | Simulate the car (kinematic model), the FPV camera, lap counting, lap times and off-track events on configurable tracks (presets, random seeds, JSON files). | `test_simulator.py` |
@@ -43,17 +43,18 @@ The same software must also run on recorded FPV videos (offline evaluation) and 
 | FR-13 | Tuning: search the controller parameters automatically in simulation and save them to JSON for reuse. | `main.py tune` |
 | FR-14 | Provide one CLI with the modes `video-overlay`, `simulate`, `live`, `benchmark`, `tune` and `calibrate`. | `README.md` quickstart |
 | FR-15 | Race-day calibration: tune the road HSV range and ROI with sliders on a video or the live stream, save it to JSON, and load it with `--vision-config`. | `test_vision_config_save_and_load`, `test_calibration_sliders_round_trip` |
+| FR-16 | Track colour themes: `dark` (navy road, white dashes), `light` (white road, black dashes) and `auto` (majority vote over the first frames that show a mat, then locked), selected with `--track-theme`; a calibrated JSON keeps its theme unless the flag overrides it. | `test_track_theme.py`, `test_auto_ignores_off_mat_frames_before_the_car_is_on_the_track` |
 
 ## 5. Non-functional requirements
 | ID | Requirement | Target | Status |
 |---|---|---|---|
-| NFR-1 Real-time | Vision + control latency per frame | < 40 ms (one frame at 25 fps) | ~2.8–2.9 ms mean / 4.0 ms p95 on 1080p real video, ~1 ms in simulation |
+| NFR-1 Real-time | Vision + control latency per frame | < 40 ms (one frame at 25 fps) | ~6–9 ms mean / 9–13 ms p95 on 1080p real video, ~2.5–3 ms in simulation |
 | NFR-2 Freshness | Live mode always processes the newest frame (no growing buffer) | latest-frame reader thread | implemented |
 | NFR-3 Non-blocking I/O | Video encoding must not stall the control loop | background writer thread | implemented |
-| NFR-4 Safety | Car stops on exit, error, lost lane (after timeout) and stream loss; stopping twice is harmless | — | FR-6, FR-8, `test_rc_stop_can_be_called_twice` |
-| NFR-5 Simplicity (KISS) | Install with `pip install -r requirements.txt` (OpenCV, NumPy, pytest only); no GPU, no ML training data | ≤ 3 dependencies | 3 |
+| NFR-4 Safety | Car stops on exit, error, lost lane (after timeout) and stream loss (dead-man switch after 0.5 s without a new command); never reverses; stopping twice is harmless | — | FR-6, FR-8, `test_rc_stop_can_be_called_twice` |
+| NFR-5 Simplicity (KISS) | Install with `pip install -r requirements.txt` (OpenCV, NumPy, imageio-ffmpeg, pytest); no GPU, no ML training data | ≤ 4 dependencies | 4 (imageio-ffmpeg optional) |
 | NFR-6 Modularity (OOP) | Every stage sits behind an abstract interface and is injected into the loop | 4 ABCs | implemented |
-| NFR-7 Testability | Headless automated tests cover every module | pytest | 60 tests |
+| NFR-7 Testability | Headless automated tests cover every module | pytest | 156 tests |
 | NFR-8 Portability | Windows / macOS / Linux, Python ≥ 3.9 | — | developed on Windows, Python 3.13 |
 | NFR-9 Reproducibility | Simulator runs and noise are deterministic for a given seed | — | `test_noise_is_reproducible_and_bounded` |
 
@@ -65,8 +66,8 @@ The same software must also run on recorded FPV videos (offline evaluation) and 
 * **Files:** `.mp4` input; `.mp4` output as H.264 ≤ 960 px wide via `imageio-ffmpeg` (OpenCV `mp4v` fallback), `log.csv`, `benchmark.json/.csv`, `tuned_pid.json`.
 
 ## 7. Constraints and assumptions
-* The track has a dark road with white markings on a lighter background (as in the course videos).
-  Different colours need new HSV thresholds.
+* The track is either a dark road with white markings (the course videos, `dark` theme) or a white road with
+  black markings (`videos/white_track.mp4`, `light` theme). Other colours need new HSV thresholds (`calibrate`).
 * The camera faces forward with a roughly level horizon.
 * The car's exact steering direction and speed per throttle byte must be checked on the real car
   (`--invert-steering`, `--max-throttle`).

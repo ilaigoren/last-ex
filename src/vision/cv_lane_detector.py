@@ -45,8 +45,9 @@ Track colour themes (``track_theme``):
     frame only counts as found when the scanlines locked onto at least ``light_min_dashes``
     dashes and white fills at least ``light_min_road_fraction`` of the ROI (a white wall or
     a hand in front of the lens is not a lane).
-  * ``auto``  - votes over the first ``auto_theme_frames`` frames (navy vs white pixels in
-    the ROI) and then locks, so a moment of the camera pointing elsewhere cannot flip it.
+  * ``auto``  - votes over the first ``auto_theme_frames`` frames that show a mat (navy vs
+    white pixels in the ROI; frames with neither, e.g. the car still in someone's hand,
+    abstain) and then locks, so a moment of the camera pointing elsewhere cannot flip it.
 """
 
 from __future__ import annotations
@@ -150,7 +151,12 @@ class LaneDetectorConfig:
 
     # ---- track colour theme (see the module docstring)
     track_theme: str = "dark"         # "dark" | "light" | "auto"
-    auto_theme_frames: int = 25       # auto: frames voted on (1 s at 25 fps), then locked
+    auto_theme_frames: int = 25       # auto: votes needed (1 s at 25 fps), then locked
+    # auto: a frame only votes when it shows enough of a mat - navy road covering this share of
+    # the ROI (>= 45 % on the real play-mat videos), or white covering light_min_road_fraction
+    # (>= 74 % on white_track.mp4). Off-mat frames (car in a hand, wall, floor) abstain, so they
+    # cannot lock the wrong theme.
+    auto_min_navy_fraction: float = 0.15
     # light theme: HSV range of the white road surface (measured on white_track.mp4: mat
     # S 5-30, V 155-170; dark floor V 40-75)
     light_lower: Tuple[int, int, int] = (0, 0, 110)
@@ -245,6 +251,7 @@ class CVLaneDetector(LaneDetector):
         if cfg.track_theme not in THEMES:
             raise ValueError(f"track_theme must be one of {THEMES}, not '{cfg.track_theme}'")
         self._theme_votes = [0, 0]  # auto: frames that looked (dark, light)
+        self._theme_abstained = 0   # auto: frames that showed no mat (did not vote)
         self._frame_theme = cfg.track_theme if cfg.track_theme != "auto" else "dark"
 
     def reset(self) -> None:
@@ -270,8 +277,9 @@ class CVLaneDetector(LaneDetector):
         if self.config.track_theme != "auto":
             return f"{self._frame_theme} (set manually)"
         n = sum(self._theme_votes)
+        skipped = f", {self._theme_abstained} off-mat frames ignored" if self._theme_abstained else ""
         return (f"{self._frame_theme} (auto: {self._theme_votes[self._frame_theme == 'light']}/{n} "
-                f"frames looked {self._frame_theme}{', locked' if self.theme_locked else ''})")
+                f"frames looked {self._frame_theme}{skipped}{', locked' if self.theme_locked else ''})")
 
     def road_mask(self, frame: np.ndarray) -> Tuple[np.ndarray, int]:
         """Binary road mask of the ROI (at process resolution) and its top row."""
@@ -370,10 +378,13 @@ class CVLaneDetector(LaneDetector):
         h0, w0 = frame.shape[:2]
         w = cfg.process_width
         h = max(1, int(round(h0 * w / w0)))
-        y0, y1 = int(cfg.roi_top * h), int(cfg.roi_bottom * h)
+        # Clamped so the ROI is never empty (roi_top = 1.0 in a hand-edited JSON, a 1-px frame).
+        y0 = min(int(cfg.roi_top * h), h - 1)
+        y1 = max(int(cfg.roi_bottom * h), y0 + 1)
         # Crop the ROI before shrinking: resizing the whole 1080p frame is the slowest step.
-        r0, r1 = int(round(y0 * h0 / h)), max(int(round(y1 * h0 / h)), int(round(y0 * h0 / h)) + 1)
-        small = cv2.resize(frame[r0:min(r1, h0)], (w, max(1, y1 - y0)), interpolation=cv2.INTER_AREA)
+        r0 = min(int(round(y0 * h0 / h)), h0 - 1)
+        r1 = max(int(round(y1 * h0 / h)), r0 + 1)
+        small = cv2.resize(frame[r0:min(r1, h0)], (w, y1 - y0), interpolation=cv2.INTER_AREA)
         hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
         if self._update_theme(hsv) == "light":
             return self._light_masks(hsv, y0, h, w)
@@ -421,13 +432,23 @@ class CVLaneDetector(LaneDetector):
         return _Masks(road, dash, labels, centroids, accepted, y0, axes, elongation)
 
     def _update_theme(self, hsv: np.ndarray) -> str:
-        """The theme for this frame. In auto mode, vote until locked."""
+        """The theme for this frame. In auto mode, vote until locked.
+
+        A frame votes only when it clearly shows a mat (see ``auto_min_navy_fraction``);
+        until the lock, the current majority is used (a tie, e.g. no votes yet, means dark).
+        """
         cfg = self.config
         if self.theme_locked:
             return self._frame_theme
+        n = max(hsv.shape[0] * hsv.shape[1], 1)
         navy = cv2.countNonZero(cv2.inRange(hsv, np.array(cfg.asphalt_lower), np.array(cfg.asphalt_upper)))
         white = cv2.countNonZero(cv2.inRange(hsv, np.array(cfg.light_lower), np.array(cfg.light_upper)))
-        self._theme_votes[int(white > navy)] += 1
+        if white > navy and white >= cfg.light_min_road_fraction * n:
+            self._theme_votes[1] += 1
+        elif navy >= white and navy >= cfg.auto_min_navy_fraction * n:
+            self._theme_votes[0] += 1
+        else:
+            self._theme_abstained += 1  # no mat in view: no evidence either way
         self._frame_theme = "light" if self._theme_votes[1] > self._theme_votes[0] else "dark"
         return self._frame_theme
 

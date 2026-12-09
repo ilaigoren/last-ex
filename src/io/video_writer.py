@@ -17,6 +17,7 @@ file has exactly one video frame per ``write()`` call, at exactly that FPS.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import warnings
 from pathlib import Path
@@ -41,6 +42,13 @@ def ffmpeg_exe() -> Optional[str]:
         return imageio_ffmpeg.get_ffmpeg_exe()
     except Exception:  # not installed, or no binary for this platform
         return None
+
+
+def _detached_from_ctrl_c() -> dict:
+    """Popen arguments that keep a child process from receiving the console's Ctrl+C."""
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
 
 
 def output_size(width: int, height: int, max_width: int = MAX_WIDTH) -> Tuple[int, int]:
@@ -85,12 +93,23 @@ class VideoWriter:
         self.frames += 1
 
     def release(self) -> None:
+        """Finish the file. Always reaps ffmpeg and closes its pipes, even if it failed."""
         if self._proc is not None:
             proc, self._proc = self._proc, None
-            proc.stdin.close()
-            if proc.wait() != 0:
-                raise IOError(f"ffmpeg failed to write {self.path}: {proc.stderr.read().decode(errors='replace')}")
-            proc.stderr.close()
+            try:
+                proc.stdin.close()  # EOF: ffmpeg flushes the last frames and writes the index
+            except OSError:
+                pass  # ffmpeg already exited; its exit code and stderr say why
+            try:
+                code = proc.wait()
+                error = proc.stderr.read().decode(errors="replace") if code != 0 else ""
+            finally:
+                if proc.poll() is None:  # interrupted while waiting: don't leave it running
+                    proc.kill()
+                    proc.wait()
+                proc.stderr.close()
+            if code != 0:
+                raise IOError(f"ffmpeg failed to write {self.path}: {error}")
         if self._cv is not None:
             self._cv.release()
             self._cv = None
@@ -107,8 +126,11 @@ class VideoWriter:
                    "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-fps_mode", "passthrough",
                    "-an", str(self.path)]
             # stderr only ever gets error lines (-loglevel error), so the pipe cannot fill up.
+            # ffmpeg runs in its own process group: Ctrl+C (the live-mode emergency stop) must
+            # reach only Python, which then closes the pipe cleanly. Otherwise ffmpeg aborts
+            # too, truncating the recording and breaking its sync with log.csv.
             self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                          stderr=subprocess.PIPE)
+                                          stderr=subprocess.PIPE, **_detached_from_ctrl_c())
             return
         global _warned
         if not _warned:
