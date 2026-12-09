@@ -92,7 +92,7 @@ def test_cli_live_refuses_min_above_max_before_touching_the_car(monkeypatch, cap
     def no_car(*a, **k):
         raise AssertionError("must not connect")
 
-    monkeypatch.setattr(main, "LiveStreamVideoSource", no_car)
+    monkeypatch.setattr(main, "open_live_source", no_car)
     monkeypatch.setattr(main, "RCActuator", no_car)
     assert main.main(["live", "--dry-run", "--min-throttle", "0xA0", "--max-throttle", "0x98"]) == 1
     assert "min_throttle" in capsys.readouterr().err
@@ -384,7 +384,7 @@ def test_cmd_live_stops_the_car_if_setup_fails_after_connecting(monkeypatch, tmp
         raise PermissionError("output folder is read-only")
 
     source = _Frames()
-    monkeypatch.setattr(main, "LiveStreamVideoSource", lambda url, **kw: source)
+    monkeypatch.setattr(main, "open_live_source", lambda url, **kw: source)
     monkeypatch.setattr(main, "RCActuator", FakeRC)
     monkeypatch.setattr(main, "DataLogger", broken_logger)
     args = main.build_parser().parse_args(["live", "--dry-run", "--headless", "--out", str(tmp_path)])

@@ -1,7 +1,11 @@
-"""Live mode: slow down for the curve ahead, coast briefly into a sharp curve after a fast
-straight, speed up again gradually. The third real run (outputs/live) showed why: the old speeds
-(8.5-20 %) all became 0x96-0x98, so the car never slowed for a curve and the steering boost even
-made it faster in curves (0x99-0x9A) than on straights."""
+"""Live mode: slow down for the curve ahead and speed up again gradually. The third real run
+showed why: the old speeds (8.5-20 %) all became 0x96-0x98, so the car never slowed for a curve.
+The fourth run (outputs/live) showed the limit: the 0x80 entry coast, a far-point-heavy error
+and 0x94-0x96 at full lock made it corner WORSE, so the live preset now keeps the throttle up at
+full lock (0x99), never coasts at 0x80 and steers by near and far points equally. The coast is
+still an opt-in PIDConfig feature (tested below), off in both presets."""
+
+import dataclasses
 
 import pytest
 
@@ -115,35 +119,56 @@ def test_speed_comes_back_gradually_but_drops_at_once():
 
 
 # ------------------------------------------------------------------ live preset, real bytes
-def _live_bytes(detections, boost=2):
+def _live_bytes(detections, boost=4):
     pid, rc = PIDController(live_pid_config()), RCConfig(dry_run=True, steer_throttle_boost=boost)
     return [command_to_bytes(pid.compute_controls(d, DT), rc)[1] for d in detections]
 
 
+FULL_LOCK = _seen(0.9, 1.0)  # far off center in a hard bend: the wheel goes to full lock
+CURVE_FLOOR = DEFAULT_MIN_THROTTLE + 1  # 0x95: a quarter of the 0x94-0x98 range
+
+
 def test_live_curves_get_less_throttle_than_straights():
-    """Third run: 0x98 on straights, 0x99-0x9A in curves. Now a sharp curve drives at
-    --min-throttle (+ the steering boost) and a straight at --max-throttle."""
-    th = _live_bytes([STRAIGHT] * 40 + [SHARP] * 40)
-    straight, entry, curve = th[30:40], th[40:48], th[60:80]
+    """Without steering a curve ahead drops to the curve floor; a straight runs at --max-throttle."""
+    th = _live_bytes([STRAIGHT] * 40 + [SHARP] * 40, boost=0)
+    straight, curve = th[30:40], th[50:80]
     assert set(straight) == {DEFAULT_MAX_THROTTLE}
-    assert 0x80 in entry                                         # the entry coast
-    assert all(DEFAULT_MIN_THROTTLE <= b <= DEFAULT_MIN_THROTTLE + 2 < DEFAULT_MAX_THROTTLE for b in curve)
+    assert set(curve) == {CURVE_FLOOR} and CURVE_FLOOR < DEFAULT_MAX_THROTTLE
 
 
 def test_live_throttle_drops_within_two_frames_of_the_curve_appearing():
-    th = _live_bytes([STRAIGHT] * 40 + [SHARP] * 3)
+    th = _live_bytes([STRAIGHT] * 40 + [SHARP] * 3, boost=0)
     assert th[39] == DEFAULT_MAX_THROTTLE and th[41] < DEFAULT_MAX_THROTTLE
 
 
-def test_live_drives_continuously_inside_a_long_curve_after_the_coast():
-    th = _live_bytes([STRAIGHT] * 40 + [SHARP] * 100)
-    coast = [k for k, b in enumerate(th) if b == 0x80 and k >= 3]  # after the start-confirm frames
-    assert len(coast) == 5 and coast == list(range(coast[0], coast[0] + 5))  # one 0.2 s coast
-    assert all(b > 0x80 for b in th[coast[-1] + 1:])
+def test_live_never_cuts_the_throttle_to_0x80_in_a_curve_the_camera_sees():
+    """Fourth run regression: the 0x80 entry coast took away the momentum the car needs at full
+    lock. Straight -> sharp curve -> straight, the lane always visible: never 0x80 after the start."""
+    th = _live_bytes([STRAIGHT] * 40 + [SHARP] * 100 + [FULL_LOCK] * 40 + [STRAIGHT] * 40)
+    assert 0x80 not in th[3:]                     # after the 3 start-confirm frames
+    assert live_pid_config().entry_coast_s == 0.0
 
 
-def test_live_never_coasts_from_a_standstill_into_a_curve():
-    assert 0x80 not in _live_bytes([SHARP] * 60)[3:]  # after the 3 start-confirm frames
+def test_live_full_lock_gets_the_third_runs_throttle():
+    """Fourth run regression: full lock got 0x94-0x96, where the steering load nearly stalls the
+    car. The third run (which cornered better) had 0x99 there: floor 0x95 + the default boost 4."""
+    th = _live_bytes([STRAIGHT] * 40 + [FULL_LOCK] * 40)
+    assert set(th[60:]) == {0x99}
+    assert min(th[40:]) >= CURVE_FLOOR            # never below the curve floor while driving
+
+
+def test_live_still_steers_when_the_car_runs_wide_of_the_curve():
+    """Fourth run, 72.9 s: off-center -0.69 while the far point said +0.20. Weighting the far point
+    0.63 shrank the error to -0.1 and the wheel went back toward center (it then lost the lane).
+    Equal weights keep more than twice the steering."""
+    wide = _seen(-0.69, 0.20)
+    round4 = dataclasses.replace(live_pid_config(), kp=52.0, near_weight=0.37, far_weight=0.63)
+    new, old = PIDController(live_pid_config()), PIDController(round4)
+    w_new = [new.compute_controls(wide, DT).wheel for _ in range(10)][-1]
+    w_old = [old.compute_controls(wide, DT).wheel for _ in range(10)][-1]
+    assert w_new < 0 and w_old < 0               # both steer toward the lane...
+    assert abs(w_new) > 2 * abs(w_old)          # ...but the fix more than twice as hard
+    assert live_pid_config().near_weight >= 0.5
 
 
 # ------------------------------------------------------------------ the byte-level car check
@@ -153,3 +178,56 @@ def test_byte_speed_models_the_motor_deadzone_and_the_live_bytes():
     assert byte_speed(0x94) < byte_speed(0x96) < byte_speed(0x98)
     assert byte_speed(0x98) == pytest.approx(30.0 + 8 * 4 / 3)
     assert ControlCommand(0, byte_speed(0xFF)).speed <= 100.0
+
+
+def test_steering_load_slows_the_emulated_car_only_when_steering():
+    from src.engine.real_car_check import RealCarEmulator
+
+    class Spy:
+        def __init__(self):
+            self.speeds = []
+
+        def send_command(self, command):
+            self.speeds.append(command.speed)
+
+        def stop(self):
+            pass
+
+    rc = RCConfig(dry_run=True, min_throttle=0x94, max_throttle=0x98)
+    spy = Spy()
+    emu = RealCarEmulator(spy, rc=rc, steering_load=9)
+    emu.send_command(ControlCommand(0.0, 100.0))    # 0x98 straight: no load
+    emu.send_command(ControlCommand(100.0, 0.1))    # 0x94 at full lock: 0x94 - 9 < 0x90 -> stalls
+    emu.send_command(ControlCommand(0.0, 0.1))      # 0x94 straight still rolls
+    assert spy.speeds == [byte_speed(0x98), 0.0, byte_speed(0x94)]
+    assert (emu.driving_frames, emu.stalled_frames) == (3, 1)
+    default = RealCarEmulator(Spy(), rc=rc)          # steering_load defaults to 0: unchanged behaviour
+    default.send_command(ControlCommand(100.0, 0.1))
+    assert default.inner.speeds == [byte_speed(0x94)]
+
+
+def test_live_preset_never_stalls_under_the_fourth_runs_steering_load():
+    """The checker with the measured steering load (~9 bytes at full lock): the round-4 preset
+    (coast, far-weighted, +2 boost) stalled in curves; the fixed preset with the CLI's +4 does not."""
+    from src.actuators.actuators import SimActuator
+    from src.engine.autonomous_loop import AutonomousLoop
+    from src.engine.real_car_check import RealCarEmulator
+    from src.io.video_sources import SimVideoSource
+    from src.simulation.fpv_simulator import FPVSimulator
+    from src.simulation.track import Track
+    from src.vision.cv_lane_detector import CVLaneDetector
+
+    def drive(pid, boost):
+        sim = FPVSimulator(Track.by_name("playmat"))
+        emu = RealCarEmulator(SimActuator(sim), 7, 10.0, 20.0, 30.0,
+                              RCConfig(dry_run=True, steer_throttle_boost=boost), steering_load=9)
+        AutonomousLoop(SimVideoSource(sim, 15.0), CVLaneDetector(), PIDController(pid), emu).run()
+        return sim.stats, emu
+
+    round4 = dataclasses.replace(live_pid_config(), kp=52.0, near_weight=0.37, far_weight=0.63,
+                                 min_speed=1.0, entry_coast_s=0.2, coast_from_speed=70.0,
+                                 coast_after_fast_s=0.3, coast_at_slow=0.6)
+    _, old = drive(round4, 2)
+    race, new = drive(live_pid_config(), 4)
+    assert old.stalled_frames > 0
+    assert new.stalled_frames == 0 and race.off_track_events == 0 and race.progress_m > 3.0

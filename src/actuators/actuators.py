@@ -232,10 +232,17 @@ class ByteMappedSimActuator(CarActuator):
 
 
 class RCActuator(CarActuator):
-    """Drives the real car. A heartbeat thread re-sends the current command at 20 Hz.
+    """Drives the real car.
+
+    A NEW packet (different bytes) is sent at once from ``send_command``, so a steering change
+    reaches the car ~0 ms after the controller decides it. An unchanged command is not re-sent
+    per frame: the heartbeat thread repeats the current packet whenever nothing was sent for one
+    heartbeat period (20 Hz keep-alive), so the car sees one packet per 50 ms at most when
+    nothing changes, instead of every frame plus every heartbeat (~45 packets/s before).
 
     The heartbeat is also a dead-man switch: when no new command came for
     ``command_timeout_s`` (frozen video stream, stuck loop), it sends stop + center.
+    Packets are sent under one lock, so they leave in the order they were decided.
     """
 
     STOP_PACKET = build_packet(CENTER, THROTTLE_STOP)  # per instance: uses the config's steer_center
@@ -250,7 +257,10 @@ class RCActuator(CarActuator):
         self._command: Optional[ControlCommand] = None  # last command, re-mapped on a range change
         self._bytes = (self.config.steer_center, THROTTLE_STOP)  # (steering, throttle) of _packet
         self._last_command = time.monotonic()
+        self._sent_packet: Optional[bytes] = None  # the last packet that went out
+        self._sent_at = 0.0                        # ... and when (monotonic)
         self.packets_sent = 0
+        self.immediate_sends = 0  # packets sent by send_command because the bytes changed
         self.watchdog_stops = 0  # heartbeats that sent stop because commands went stale
         self._running = True
         self._closed = False
@@ -262,20 +272,27 @@ class RCActuator(CarActuator):
             self._sock.sendto(packet, (self.config.car_ip, self.config.control_port))
         self.packets_sent += 1
 
+    def _transmit(self, packet: bytes, now: float) -> None:
+        """Send one packet; call with ``self._lock`` held (keeps packets in decision order)."""
+        self._sent_packet, self._sent_at = packet, now
+        try:
+            self._send(packet)
+        except OSError:
+            pass  # WiFi hiccup: the next heartbeat will try again
+
     def _heartbeat(self) -> None:
         period = 1.0 / self.config.heartbeat_hz
         while self._running:
             with self._lock:
+                now = time.monotonic()
                 packet = self._packet
-                stale = time.monotonic() - self._last_command > self.config.command_timeout_s
-            if stale and packet != self.STOP_PACKET:
-                packet = self.STOP_PACKET
-                self.watchdog_stops += 1
-            try:
-                self._send(packet)
-            except OSError:
-                pass  # WiFi hiccup: the next heartbeat will try again
-            time.sleep(period)
+                if now - self._last_command > self.config.command_timeout_s and packet != self.STOP_PACKET:
+                    packet = self.STOP_PACKET  # dead-man switch: commands went stale
+                    self.watchdog_stops += 1
+                if packet != self._sent_packet or now - self._sent_at >= period * 0.999:
+                    self._transmit(packet, now)
+                wait = self._sent_at + period - time.monotonic()
+            time.sleep(min(period, max(0.001, wait)))  # wake when the keep-alive is next due
 
     def send_command(self, command: ControlCommand) -> None:
         if self._closed:
@@ -286,10 +303,9 @@ class RCActuator(CarActuator):
             self._packet = packet
             self._command = command
             self._last_command = time.monotonic()
-        try:
-            self._send(packet)  # send right away too, don't wait for the heartbeat
-        except OSError:
-            pass
+            if packet != self._sent_packet:  # new bytes (or after a watchdog stop): send now
+                self._transmit(packet, self._last_command)
+                self.immediate_sends += 1
 
     @property
     def last_bytes(self) -> Tuple[int, int]:

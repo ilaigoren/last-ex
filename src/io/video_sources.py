@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import re
+import subprocess
 import threading
 import time
 from collections import deque
@@ -152,6 +154,11 @@ def low_latency_options(transport: str = "auto") -> str:
 def _open_capture(url, transport: str = "auto") -> cv2.VideoCapture:
     """Open a webcam index, a file, or a network URL (the latter with low-latency options).
 
+    A network stream is decoded with ONE thread: OpenCV otherwise uses one decoder thread per
+    CPU with frame threading, and every extra thread holds back a frame (14 CPUs: ~13 frames,
+    ~0.5 s at 25 fps, measured on a local H.264 stream: 615 ms -> 96 ms glass-to-loop). The
+    buffer-lag statistic cannot see that delay: it is constant.
+
     A user-set OPENCV_FFMPEG_CAPTURE_OPTIONS wins; ours is removed again after opening.
     """
     if isinstance(url, int) or "://" not in str(url):
@@ -161,6 +168,9 @@ def _open_capture(url, transport: str = "auto") -> cv2.VideoCapture:
     if previous is None:
         os.environ[key] = low_latency_options(transport)
     try:
+        threads = getattr(cv2, "CAP_PROP_N_THREADS", None)
+        if threads is not None:
+            return cv2.VideoCapture(url, cv2.CAP_FFMPEG, [threads, 1])
         return cv2.VideoCapture(url, cv2.CAP_FFMPEG)
     finally:
         if previous is None:
@@ -174,6 +184,8 @@ class LiveStreamVideoSource(VideoSource):
     keeps only the newest, so we always process the *newest* frame: on WiFi, OpenCV otherwise
     queues old frames and the car reacts to the past. ``stats()`` measures how fresh they are.
     """
+
+    backend = "opencv"
 
     def __init__(self, url: str = DEFAULT_RTSP_URL, fps_hint: float = 25.0,
                  timeout_s: float = 5.0, transport: str = "auto", measure_fps_s: float = 2.0) -> None:
@@ -190,7 +202,14 @@ class LiveStreamVideoSource(VideoSource):
                 "Try the URL in VLC (Media > Open Network Stream) first."
             )
         fps = self._cap.get(cv2.CAP_PROP_FPS)
-        self._fps = fps if fps and 1 < fps < 121 else fps_hint
+        self._init_state(fps if fps and 1 < fps < 121 else fps_hint)
+        self._thread = threading.Thread(target=self._reader, daemon=True)
+        self._thread.start()
+        if self.network and measure_fps_s > 0:
+            self._measure_fps(measure_fps_s)
+
+    def _init_state(self, fps: float) -> None:
+        self._fps = fps
         self._lock = threading.Lock()
         self._frame: Optional[np.ndarray] = None
         self._frame_id = 0
@@ -205,10 +224,6 @@ class LiveStreamVideoSource(VideoSource):
         self._frame_age_s = 0.0
         self.skipped_frames = 0             # frames that arrived but were never processed
         self._running = True
-        self._thread = threading.Thread(target=self._reader, daemon=True)
-        self._thread.start()
-        if self.network and measure_fps_s > 0:
-            self._measure_fps(measure_fps_s)
 
     def _measure_fps(self, max_wait_s: float, skip_s: float = 0.4, window_s: float = 0.8) -> None:
         """Real frame rate of the stream (cameras often report 30 but send 25), so the
@@ -247,25 +262,28 @@ class LiveStreamVideoSource(VideoSource):
                     continue
                 failures = 0
                 now = time.monotonic()
-                pts_ms = self._cap.get(cv2.CAP_PROP_POS_MSEC) if self.network else 0.0
-                with self._lock:
-                    if self._frame_id != self._last_returned_id and self._frame is not None:
-                        self.skipped_frames += 1
-                    self._frame = frame
-                    self._frame_id += 1
-                    self._arrival = now
-                    self._arrivals.append(now)
-                    if pts_ms and pts_ms > 0:
-                        # Wall-clock time minus stream time: it grows when frames pile up in a
-                        # buffer. Relative to the least-delayed frame so far (the fixed camera /
-                        # encoder delay is invisible here; this shows extra, growing delay).
-                        lag = now - pts_ms / 1000.0
-                        self._pts_base = lag if self._pts_base is None else min(self._pts_base, lag)
-                        self._buffer_lag_s = lag - self._pts_base
+                self._store(frame, now, self._cap.get(cv2.CAP_PROP_POS_MSEC) if self.network else 0.0)
         finally:
             # Only this thread touches the capture once it runs: releasing it from another
             # thread while read() is blocked on a dead RTSP stream can crash OpenCV.
             self._cap.release()
+
+    def _store(self, frame: np.ndarray, now: float, pts_ms: float = 0.0) -> None:
+        """Keep ``frame`` as the newest one (called by the reader thread as it arrives)."""
+        with self._lock:
+            if self._frame_id != self._last_returned_id and self._frame is not None:
+                self.skipped_frames += 1
+            self._frame = frame
+            self._frame_id += 1
+            self._arrival = now
+            self._arrivals.append(now)
+            if pts_ms and pts_ms > 0:
+                # Wall-clock time minus stream time: it grows when frames pile up in a
+                # buffer. Relative to the least-delayed frame so far (the fixed camera /
+                # encoder delay is invisible here; this shows extra, growing delay).
+                lag = now - pts_ms / 1000.0
+                self._pts_base = lag if self._pts_base is None else min(self._pts_base, lag)
+                self._buffer_lag_s = lag - self._pts_base
 
     def read_frame(self) -> Optional[FramePacket]:
         deadline = time.monotonic() + self.timeout_s
@@ -275,7 +293,7 @@ class LiveStreamVideoSource(VideoSource):
                     self._last_returned_id = self._frame_id
                     now = time.monotonic()
                     self._frame_age_s = now - self._arrival
-                    packet = FramePacket(self._frame, self._index, now - self._start)
+                    packet = FramePacket(self._frame, self._index, now - self._start, received=self._arrival)
                     self._index += 1
                     return packet
             if not self._running:
@@ -321,3 +339,176 @@ class LiveStreamVideoSource(VideoSource):
         self._running = False
         if self._thread.is_alive():
             self._thread.join(timeout=1.0)
+
+
+# ---------------------------------------------------------------------- ffmpeg pipe backend
+RTSP_BACKENDS = ("auto", "ffmpeg", "opencv")
+_SIZE_RE = re.compile(r"Video: rawvideo.*?, (\d{2,5})x(\d{2,5})")
+
+
+def ffmpeg_pipe_command(exe: str, url: str, transport: str = "auto") -> List[str]:
+    """The ffmpeg command line of ``FFmpegPipeVideoSource``: decode ``url`` with every buffer
+    turned off and write raw BGR frames to stdout.
+
+    * ``-fflags nobuffer -flags low_delay``: no input buffering; ``low_delay`` also stops the
+      H.264 decoder's frame threading, which otherwise holds back (threads - 1) frames.
+    * ``-probesize 32 -analyzeduration 0``: start at the first frame (the RTSP SDP has the size).
+    * ``-fps_mode passthrough -flush_packets 1``: never duplicate/hold a frame; push each one now.
+    * a file (tests, replays) is read at its real speed (``-re``), like the camera, and without
+      ``nobuffer`` (it discards the packets read while probing: ~1/3 of a short clip's frames;
+      on a live stream that only skips the first instants after connecting).
+    """
+    if transport not in RTSP_TRANSPORTS:
+        raise ValueError(f"rtsp transport must be one of {RTSP_TRANSPORTS}, not '{transport}'")
+    cmd = [exe, "-hide_banner", "-nostdin", "-nostats", "-loglevel", "info"]
+    if "://" not in url:
+        cmd += ["-re", "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0"]
+    else:
+        cmd += ["-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0"]
+    if url.startswith("rtsp://"):
+        cmd += ["-avioflags", "direct"]  # (on a raw udp:// input it would truncate the datagrams)
+        if transport != "auto":          # auto: ffmpeg tries UDP first, then TCP
+            cmd += ["-rtsp_transport", transport]
+    return cmd + ["-i", url, "-map", "0:v:0", "-an", "-sn", "-fps_mode", "passthrough",
+                  "-enc_time_base", "demux", "-f", "rawvideo", "-pix_fmt", "bgr24", "-flush_packets", "1", "pipe:1"]
+
+
+class FFmpegPipeVideoSource(LiveStreamVideoSource):
+    """The live stream decoded by the bundled ffmpeg binary (imageio-ffmpeg), frames read raw
+    from its stdout. Lower latency than OpenCV's capture: every input buffer and the decoder's
+    frame threading are off, and the drain thread keeps only the newest frame.
+
+    Same interface and statistics as ``LiveStreamVideoSource`` (raw frames carry no stream
+    timestamps, so ``buffer_lag_ms`` stays n/a; ``frame_age_ms`` still shows any waiting).
+    Raises ``ConnectionError`` when ffmpeg is missing or no frame arrives in ``timeout_s``.
+    """
+
+    backend = "ffmpeg"
+
+    def __init__(self, url: str = DEFAULT_RTSP_URL, fps_hint: float = 25.0,
+                 timeout_s: float = 5.0, transport: str = "auto", measure_fps_s: float = 2.0,
+                 exe: Optional[str] = None) -> None:
+        from src.io.video_writer import _detached_from_ctrl_c, ffmpeg_exe
+
+        self.url = str(url)
+        self.timeout_s = timeout_s
+        self.network = "://" in self.url
+        exe = exe or ffmpeg_exe()
+        if not exe:
+            raise ConnectionError("ffmpeg binary not available (imageio-ffmpeg)")
+        self.command = ffmpeg_pipe_command(exe, self.url, transport)
+        self._init_state(fps_hint)
+        self._size: Optional[tuple] = None
+        self._size_ready = threading.Event()
+        self._log: Deque[str] = deque(maxlen=40)
+        try:
+            self._proc = subprocess.Popen(self.command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, bufsize=0, **_detached_from_ctrl_c())
+        except OSError as exc:
+            raise ConnectionError(f"cannot start ffmpeg: {exc}") from exc
+        self._stderr_thread = threading.Thread(target=self._read_stderr, daemon=True)
+        self._stderr_thread.start()
+        if not self._size_ready.wait(timeout_s) or self._size is None:
+            self._kill()
+            raise ConnectionError(f"ffmpeg could not open {url}: " + " | ".join(list(self._log)[-3:]))
+        self._thread = threading.Thread(target=self._reader, daemon=True)
+        self._thread.start()
+        if not self._wait_first_frame(timeout_s):
+            self.release()
+            raise ConnectionError(f"ffmpeg opened {url} but sent no frame in {timeout_s:.0f} s")
+        if self.network and measure_fps_s > 0:
+            self._measure_fps(measure_fps_s)
+
+    def _read_stderr(self) -> None:
+        """Find the output frame size, then keep draining stderr (a full pipe would block ffmpeg)."""
+        output_section = False
+        for raw in iter(self._proc.stderr.readline, b""):
+            line = raw.decode("utf-8", "replace").strip()
+            self._log.append(line)
+            if line.startswith("Output #0"):
+                output_section = True
+            elif output_section and self._size is None:
+                m = _SIZE_RE.search(line)
+                if m:
+                    self._size = (int(m.group(1)), int(m.group(2)))
+                    self._size_ready.set()
+            if "fps," in line and "Input #0" not in line and not output_section:
+                m = re.search(r"([\d.]+) fps,", line)
+                if m and 1 < float(m.group(1)) < 121:
+                    self._fps = float(m.group(1))
+        self._size_ready.set()  # ffmpeg exited: stop waiting
+
+    def _wait_first_frame(self, timeout_s: float) -> bool:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            with self._lock:
+                if self._frame is not None:
+                    return True
+            if not self._running:
+                return False
+            time.sleep(0.005)
+        return False
+
+    def _reader(self) -> None:
+        width, height = self._size
+        size = width * height * 3
+        stdout = self._proc.stdout
+        try:
+            while self._running:
+                buf = bytearray(size)
+                view, got = memoryview(buf), 0
+                while got < size:
+                    n = stdout.readinto(view[got:])
+                    if not n:
+                        self._running = False  # ffmpeg exited (stream ended or failed)
+                        return
+                    got += n
+                self._store(np.frombuffer(buf, np.uint8).reshape(height, width, 3), time.monotonic())
+        except (OSError, ValueError):
+            self._running = False
+        finally:
+            self._kill()
+
+    def _kill(self) -> None:
+        if self._proc.poll() is None:
+            try:
+                self._proc.kill()
+            except OSError:
+                pass
+        try:
+            self._proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            pass
+        for pipe in (self._proc.stdout, self._proc.stderr):
+            try:
+                pipe.close()
+            except (OSError, ValueError):
+                pass
+
+    def hud_lines(self) -> List[str]:
+        return [line.replace("Buffer n/a", "Decoder ffmpeg") for line in super().hud_lines()]
+
+    def release(self) -> None:
+        """Kill ffmpeg (that also ends the reader's blocking read) and stop the reader."""
+        self._running = False
+        self._kill()
+        if self._thread.is_alive():
+            self._thread.join(timeout=1.0)
+
+
+def open_live_source(url, fps_hint: float = 25.0, timeout_s: float = 5.0, transport: str = "auto",
+                     backend: str = "auto", measure_fps_s: float = 2.0, log=print) -> LiveStreamVideoSource:
+    """Open the live stream with ``backend``: ``ffmpeg`` (pipe, lowest latency), ``opencv``, or
+    ``auto`` = ffmpeg for network URLs, falling back to OpenCV if ffmpeg is missing or fails
+    (a webcam index or a file uses OpenCV under auto)."""
+    if backend not in RTSP_BACKENDS:
+        raise ValueError(f"rtsp backend must be one of {RTSP_BACKENDS}, not '{backend}'")
+    is_network = isinstance(url, str) and "://" in url
+    if backend == "ffmpeg" or (backend == "auto" and is_network):
+        try:
+            return FFmpegPipeVideoSource(url, fps_hint, timeout_s, transport, measure_fps_s)
+        except ConnectionError as exc:
+            if backend == "ffmpeg":
+                raise
+            log(f"ffmpeg pipe backend unavailable ({exc}); falling back to OpenCV")
+    return LiveStreamVideoSource(url, fps_hint, timeout_s, transport, measure_fps_s)

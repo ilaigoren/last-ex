@@ -29,7 +29,8 @@ from src.engine.benchmark import (DEFAULT_SCENARIOS, TABLE_HEADER, Scenario, for
                                   make_simulator, run_benchmark, tune)
 from src.io.data_logger import DataLogger
 from src.io.overlay_renderer import OverlayRenderer
-from src.io.video_sources import (DEFAULT_RTSP_URL, RTSP_TRANSPORTS, FileVideoSource, LiveStreamVideoSource,
+from src.io.video_sources import (DEFAULT_RTSP_URL, RTSP_BACKENDS, RTSP_TRANSPORTS, FileVideoSource,
+                                  LiveStreamVideoSource, open_live_source,
                                   RealTimeVideoSource, SimVideoSource)
 from src.vision.calibrator import VisionCalibrator
 from src.vision.cv_lane_detector import THEMES, CVLaneDetector, LaneDetectorConfig
@@ -146,28 +147,37 @@ class LiveDiagnostics:
     """``diagnostics.csv`` next to log.csv in live mode: what the car saw and was sent, per frame.
 
     log.csv keeps the assignment's 4 columns; this file adds what a real-car debrief needs:
-    was the lane found, the offsets, the exact bytes and how fresh the video frame was.
+    was the lane found, the offsets, the exact bytes, how fresh the video frame was and where
+    the PC spent its time (ms): ``frame_age_ms`` = frame waited for the loop, ``vision_ms``,
+    ``control_ms``, ``send_ms`` (UDP), ``pc_latency_ms`` = frame arrived -> packet sent (all of
+    the PC's share of the delay), ``post_ms`` = render + record + GUI in the background thread
+    (not on the control path) and ``post_backlog`` = frames waiting for it.
     """
 
     COLUMNS = ("time", "frame", "found", "confidence", "offset", "lookahead", "wheel", "speed",
-               "steering_byte", "throttle_byte", "stream_fps", "frame_age_ms", "buffer_lag_ms", "skipped", "mode")
+               "steering_byte", "throttle_byte", "stream_fps", "frame_age_ms", "buffer_lag_ms", "skipped",
+               "vision_ms", "control_ms", "send_ms", "pc_latency_ms", "post_ms", "post_backlog", "mode")
+    TIMINGS = ("vision_ms", "control_ms", "send_ms", "pc_latency_ms", "post_ms", "post_backlog")
 
     def __init__(self, path: Path, source: LiveStreamVideoSource, actuator: RCActuator,
-                 mode=lambda: "AUTO") -> None:
+                 mode=lambda: "AUTO", timing=dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self._file = open(path, "w", encoding="utf-8", newline="")
         self._file.write(",".join(self.COLUMNS) + "\n")
         self.source, self.actuator, self.mode = source, actuator, mode  # mode: who drove (cockpit)
+        self.timing = timing  # -> the loop's latest stage times (AutonomousLoop.timing)
 
     def __call__(self, packet, detection, command) -> None:
         steering, throttle = self.actuator.last_bytes  # the command was just sent: its real bytes
         st = self.source.stats()
-        fmt = lambda v: "" if v is None else f"{v:.1f}"  # noqa: E731
+        timing = self.timing()
+        fmt = lambda v, d=1: "" if v is None else f"{v:.{d}f}"  # noqa: E731
+        stages = ",".join(fmt(timing.get(k), 2) for k in self.TIMINGS)
         self._file.write(f"{packet.timestamp:.3f},{packet.index},{int(detection.found)},{detection.confidence:.2f},"
                          f"{detection.offset:.3f},{detection.lookahead_offset:.3f},{command.wheel_percent:.1f},"
                          f"{command.speed:.1f},{steering:#04x},{throttle:#04x},{fmt(st['stream_fps'])},"
                          f"{fmt(st['frame_age_ms'])},{fmt(st['buffer_lag_ms'])},{int(st['skipped'] or 0)},"
-                         f"{self.mode()}\n")
+                         f"{stages},{self.mode()}\n")
 
     def close(self) -> None:
         self._file.close()
@@ -207,7 +217,7 @@ def cmd_live(args: argparse.Namespace) -> None:
     detector = CVLaneDetector(load_vision(args, base=LaneDetectorConfig(**LIVE_CAMERA)))
     controller = PIDController(load_pid(args.pid, base=live_pid_config()))
     url = args.url or f"rtsp://{args.ip}/live/ch00_1"
-    source = LiveStreamVideoSource(url, transport=args.rtsp_transport)
+    source = open_live_source(url, transport=args.rtsp_transport, backend=args.rtsp_backend)
     out_dir = args.out or str(Path("outputs") / "live")
     actuator = logger = diagnostics = cockpit = None
     try:
@@ -222,12 +232,20 @@ def cmd_live(args: argparse.Namespace) -> None:
 
         def hud() -> list[str]:
             steering, throttle = actuator.last_bytes
-            lines = source.hud_lines() + [f"Bytes S {steering:#04x} T {throttle:#04x}"]
+            t = loop.timing
+            lines = source.hud_lines() + [f"Bytes S {steering:#04x} T {throttle:#04x}",
+                                          f"PC {t.get('pc_latency_ms', 0):.0f} ms (vision {t.get('vision_ms', 0):.0f})"]
             return lines + ([f"Mode {cockpit.badge}"] if cockpit else [])
 
+        # async_post: rendering, recording and the GUI run in a background thread, so the control
+        # thread only does newest frame -> detect -> control -> UDP.
         loop = AutonomousLoop(source, detector, controller, actuator, OverlayRenderer(), logger,
-                              display=not args.headless and cockpit is None, on_frame=diagnostics, hud=hud)
-        print(f"video stream     : {url} ({source.get_fps():.1f} fps measured, transport {args.rtsp_transport})")
+                              display=not args.headless and cockpit is None, on_frame=diagnostics, hud=hud,
+                              async_post=True)
+        if diagnostics is not None:
+            diagnostics.timing = lambda: loop.timing
+        print(f"video stream     : {url} ({source.get_fps():.1f} fps measured, decoder {getattr(source, 'backend', '?')}, "
+              f"transport {args.rtsp_transport})")
         try:
             if cockpit is not None:
                 from src.ui.cockpit_gui import run_cockpit
@@ -340,9 +358,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="steering byte for full lock RIGHT (default 0xC0)")
     lv.add_argument("--steer-center-byte", default=0x80, type=any_byte,
                     help="steering trim: the byte that drives straight (default 0x80)")
-    lv.add_argument("--steer-throttle-boost", default=2, type=int, choices=range(0, 33), metavar="0..32",
+    lv.add_argument("--steer-throttle-boost", default=4, type=int, choices=range(0, 33), metavar="0..32",
                     help="extra throttle bytes at full steering lock (scaled by the steering), so the car "
-                         "keeps rolling through curves against the steering friction (default 2)")
+                         "keeps rolling through curves against the steering friction (default 4)")
     lv.add_argument("--steer-deadzone", default=0, type=any_byte,
                     help="steering deadzone compensation in bytes: any steering starts this far from the "
                          "center (use if 'half left' in --test-hardware barely turns the wheels; default 0)")
@@ -350,6 +368,10 @@ def build_parser() -> argparse.ArgumentParser:
     lv.add_argument("--test-hardware", action="store_true",
                     help="5 s self-test, wheels off the ground: left, center, right, half left/right, "
                          "gentle forward, stop. No video needed")
+    lv.add_argument("--rtsp-backend", choices=RTSP_BACKENDS, default="auto",
+                    help="video decoder: ffmpeg = bundled ffmpeg piping raw frames, every buffer off (lowest "
+                         "latency); opencv = OpenCV capture (1 decoder thread); auto = ffmpeg, falling back "
+                         "to OpenCV if it fails (default)")
     lv.add_argument("--rtsp-transport", choices=RTSP_TRANSPORTS, default="auto",
                     help="auto = FFmpeg tries UDP (lowest latency) then TCP; force one if needed")
     lv.add_argument("--dry-run", action="store_true", help="do not send UDP packets")

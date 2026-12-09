@@ -161,7 +161,9 @@ def test_display_realtime_paces_frames_at_25_fps(monkeypatch):
     delays, stats = _run_with_fake_window(monkeypatch, display=True, realtime=True)
     assert len(delays) == stats.frames == 10
     assert all(1 <= d <= 40 for d in delays)
-    assert sum(delays) > 10 * 40 * 0.5     # most of each 40 ms frame is spent waiting
+    # a good part of each 40 ms frame is spent waiting (Windows sleeps overshoot by up to a timer
+    # tick, and the absolute schedule then shortens the next waits, so the sum varies 160-250 ms)
+    assert sum(delays) > 10 * 40 * 0.3
     assert 0.35 < stats.wall_time_s < 0.6  # 10 frames at 25 fps = 0.4 s of real time
 
 

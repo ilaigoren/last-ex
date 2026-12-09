@@ -206,13 +206,20 @@ def live_pid_config() -> PIDConfig:
     to one side at "straight". The simulator defaults (kp 135, kd 14, 85 % speed, tuned with zero
     delay) then oscillate and leave the track.
 
-    Speed spans the whole throttle range: 100 % on a straight = ``--max-throttle``, a sharp curve
-    = ``--min-throttle`` (+ the steering boost). The third run showed why: the old 8.5-20 % range
-    became 0x96-0x98 and the boost made full lock 0x9A, so the car took curves FASTER than straights.
-    It now slows for the curve ahead (far point off-center or bending away from the near one) on
-    the first frame the curve is seen, coasts once for 0.2 s when a sharp curve follows a fast
-    straight, and speeds back up over ~0.7 s. On the third run's video the far and near signals
-    rose on the same frame, so there is no earlier warning to use (a higher ROI saw no sooner).
+    Speed spans the throttle range: 100 % on a straight = ``--max-throttle``; a sharp curve drops
+    to a quarter of the range above ``--min-throttle`` (0x95 by default) and the steering boost then
+    adds +4 bytes at full lock (0x99, as on the third run). It slows for the curve ahead (far
+    point off-center or bending away from the near one) on the first frame the curve is seen and
+    speeds back up over ~0.7 s.
+
+    Fourth run (round-4 preset, outputs/live): cornering got WORSE than the third run. The car
+    steered by the far point (0.63), so when it ran wide (offset -0.69, far point +0.20) the error
+    shrank to -0.1 and the wheel went back toward center; the 0x80 entry coast and the +2 boost gave
+    0x94-0x96 at full lock, where the steering load nearly stalls the motor (third run: even 0x99
+    at full lock moved the car ~3x slower than 0x98 on a straight). The fix keeps the third run's
+    steering strength (kp 58, near and far weighted equally), drops the coast, floors curve
+    throttle at 0x95 and restores the third run's +4 boost, so full lock gets 0x99 again (+6 went
+    off the track more often in the checker whenever the real steering load is lower than modelled).
 
     Second run: the pulse throttle of the first preset made the car crawl and stall under steering
     load, so the car drives continuously in curves, steers progressively harder in bends, and rides
@@ -220,18 +227,18 @@ def live_pid_config() -> PIDConfig:
 
     Gains from a random search in the simulator wrapped with 0.2-0.36 s of command delay, a
     +-10 % steering pull, a 20 % steering deadband and the real throttle bytes
-    (``src/engine/real_car_check.py``) on oval, playmat, bean and stadium; kp was then lowered to
-    52 so the car also stays on the track with the +2 steering boost at 0.36 s of delay.
+    (``src/engine/real_car_check.py``, with ``steering_load=9`` since the fourth run) on oval,
+    playmat, bean and stadium at 0.16-0.36 s of delay.
     """
     return PIDConfig(
-        kp=52.0, ki=29.0, kd=25.0,        # soft P (progressive below), I cancels the pull, damped D
-        near_weight=0.37, far_weight=0.63,  # steer more by the far point: earlier into the bend
+        kp=58.0, ki=29.0, kd=25.0,        # third run's P (progressive below), I cancels the pull, damped D
+        near_weight=0.5, far_weight=0.5,  # far point = earlier turn-in, near point = still corrects when wide
         max_wheel_rate=600.0,
         progressive_gain=0.7,             # small errors calm, a real bend reaches full lock sooner
-        max_speed=100.0, min_speed=1.0,   # 100 % -> --max-throttle, ~0 % -> --min-throttle (never 0x80)
+        max_speed=100.0, min_speed=25.0,  # 100 % -> --max-throttle, sharp curve -> 1/4 above --min-throttle
         slow_error=1.2,                   # brake only when the car is well off the center line
         curve_slow_from=0.25, curve_slow_full=0.6,  # slow for the curve ahead (straights stay < 0.25)
-        entry_coast_s=0.2, coast_from_speed=70.0, coast_after_fast_s=0.3, coast_at_slow=0.6,
+        entry_coast_s=0.0,                # no 0x80 coast: it cost the momentum the car needs at full lock
         speed_rise_per_s=150.0,           # back to full speed over ~0.7 s after a curve
         glitch_filter=True, derivative_alpha=0.7,
         lost_speed=1.0, lost_timeout_s=0.4,  # lane lost: hold the steering at a crawl, stop at 0.4 s

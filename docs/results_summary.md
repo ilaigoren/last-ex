@@ -232,7 +232,72 @@ oval, playmat, bean and stadium with 0–0.36 s of delay, 25 s each):
 | third run (Speed 8.5–20 % in `[0x94, 0xA8]`, boost +4) | 82 m | 81 |
 | new (`[0x94, 0x98]`, boost +2) | 87 m | 10 (6 of them at 0.36 s delay, 3 on the playmat with no delay) |
 
-## 6. Race day (real car), to be filled in
+## 6. Fourth real-car run (outputs/live, 159 s): cornering got worse
+
+3963 frames with the round-4 preset (`[0x94, 0x98]`, boost +2, 0.2 s entry coast, far weight 0.63) and `--gui`
+(AUTO 1982 frames, MANUAL 1949, E-STOP 32). Stream healthy: 24.9 fps, frame age median 1.2 ms. The GUI did not slow
+the loop: the frame-interval pattern (33/33/33/33/67 ms, the camera's 30 → 25 fps) is the same in AUTO and MANUAL and
+identical to the third run.
+
+**What went wrong (diagnostics.csv + replays):**
+* **Weak steering when the car ran wide.** At 72.9 s the car was off-center by −0.69 while the far point said +0.20.
+  With far weight 0.63 the error shrank to −0.1 and the wheel went back to 52 %; the lane was lost 0.25 s later and the
+  car stopped. Over the AUTO frames, the median wheel toward the lane at \|error\| ≥ 0.5 was 11.9 % (third run: 34 %);
+  full lock was reached on 0 % of frames (third run: 2.2 %).
+* **Too little throttle under steering load.** The third run's video shows the load: near full lock, `0x99` moved the
+  car about a third as fast as `0x98` on a straight. The round-4 preset sent `0x94`–`0x96` at full lock and coasted at
+  `0x80` into curves, so the car crawled or stalled exactly where it had to turn. At `0x8E` (set by hand later) the car
+  barely moved, the steering produced no yaw and the I term saturated (−0.13 mean offset on straight frames, 52 % of
+  them below −0.12; third run: −0.02).
+* Not the cause: lane detection (the same detector found the same frames; the light theme finds 36 % of this run,
+  most of the misses are frames off the mat) and the GUI loop timing.
+
+**Fix** (live only; simulator unchanged: `video_1`–`4` `log.csv` byte-identical, benchmark 10/10, identical apart from
+latency): kp 58 and near/far weights 0.5/0.5 (the third run's steering strength, the fourth run's damping), no
+entry coast, sharp-curve throttle floor at 25 % (`0x95`), steering boost back to +4 (full lock `0x99`).
+
+**Simulator with the steering load** (`real_car_check(..., steering_load=9)`: at full lock the motor needs 9 more
+bytes; 16 cases on oval, playmat, bean and stadium at 0.16–0.36 s of delay, 25 s each):
+
+| preset | distance | off-track | stalled (driving frames) |
+|---|---|---|---|
+| third run (`[0x94, 0xA8]` 8.5–20 %, boost +4) | 107.2 m | 19 | 0 % |
+| round 4 (last commit) | 97.7 m | 4 | 5.9 % |
+| **fix** | **112.0 m** | **3** | **0 %** |
+
+All three have 0 off-track events at ≤ 0.2 s of delay. Boost +6 went 1.6 % farther but left the track much more
+often when the real load is lower than modelled (68 vs 29 events at load 5), so +4 stays.
+
+**Offline replay of the fourth run** (`main.py live --url outputs/live/original.mp4 --track-theme light --dry-run`,
+open loop, same frames):
+
+| | third-run preset | round 4 | fix |
+|---|---|---|---|
+| wheel toward the lane at \|error\| ≥ 0.4, median | 15.5 % | 13.1 % | 14.2 % |
+| throttle at full lock, median | `0x9A` | `0x96` | `0x98` |
+| throttle range with the lane seen | `0x96`–`0x9A` | `0x94`–`0x98` | `0x95`–`0x99` |
+| `0x80` with the lane seen (after starting) | 26 | 43 (coasts) | 26 |
+| mean throttle change per frame | 0.21 | 0.23 | 0.26 bytes |
+
+At the 72.9 s failure (72.86–73.13 s) the fix steers about 20 % harder than round 4 (wheel 27.9 vs 31.8 % at 72.93 s,
+48.6 vs 52.5 % at 73.0 s) and sends `0x95`–`0x99` instead of `0x94`–`0x96`. An open-loop replay cannot show where the
+car would have gone instead.
+
+**Latency** (a local H.264 stream with time-coded frames, 1280×720, 25 fps, libx264 zerolatency → decoder → loop;
+includes the sender's encoding):
+
+| decoder | glass-to-loop, median (p90) |
+|---|---|
+| OpenCV, default (frame threading, 14 threads) | 615 ms (618) |
+| OpenCV, 1 decoder thread (new fallback) | 102 ms (106) |
+| ffmpeg pipe (new default), over RTP | 100 ms (104) |
+
+The PC's own share (frame arrived → UDP packet out) replayed at real speed: 8.5 ms median, 15 ms p95 (vision 7.1 /
+13.4 ms, control 0.03 ms, UDP 0.04 ms, frame waiting for the loop 1.3 ms). Rendering, recording and the GUI (1.9 ms
+median, up to 7–10 ms) now run off the control thread. A changed command leaves at once; unchanged commands are only
+repeated by the 20 Hz heartbeat (≤ 20 packets/s instead of ~45).
+
+## 7. Race day (real car), to be filled in
 
 `python main.py live --track-theme light --min-throttle 0x__ --max-throttle 0x__ [--invert-steering] [--gui]`
 
@@ -244,7 +309,7 @@ oval, playmat, bean and stadium with 0–0.36 s of delay, 25 s each):
 
 Recordings: `outputs/live/original.mp4`, `overlay.mp4`, `log.csv`.
 
-## 7. Conclusions
+## 8. Conclusions
 * A **classical CV pipeline** (HSV asphalt mask + scanline tracing + perspective width model) is accurate
   and fast enough for this task. It needs no training data and no GPU, and runs in ~8 ms per 1080p frame.
 * **Calibrating on real footage mattered.** The first simulator guessed a road ~3× too wide relative to the

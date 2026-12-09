@@ -115,7 +115,7 @@ def test_steering_deadzone_makes_small_commands_turn_the_wheels():
 
 def test_cli_steering_load_and_deadzone_options(monkeypatch, capsys):
     args = main.build_parser().parse_args(["live"])
-    assert (args.steer_throttle_boost, args.steer_deadzone) == (2, 0)
+    assert (args.steer_throttle_boost, args.steer_deadzone) == (4, 0)  # fourth run: +2 stalled at full lock
     rc = main.live_rc_config(main.build_parser().parse_args(["live", "--steer-throttle-boost", "6",
                                                              "--steer-deadzone", "0x0C"]))
     assert (rc.steer_throttle_boost, rc.steer_deadzone) == (6, 0x0C)
@@ -167,7 +167,7 @@ def test_hardware_test_stops_the_car_on_ctrl_c():
 
 
 def test_cli_test_hardware_never_opens_the_video_stream(monkeypatch, capsys):
-    monkeypatch.setattr(main, "LiveStreamVideoSource", lambda *a, **k: pytest.fail("no video needed"))
+    monkeypatch.setattr(main, "open_live_source", lambda *a, **k: pytest.fail("no video needed"))
     monkeypatch.setattr(main, "run_hardware_test", lambda actuator: actuator.stop())
     assert main.main(["live", "--test-hardware", "--dry-run"]) == 0
     assert "steering bytes   : left 0x40, center 0x80, right 0xc0" in capsys.readouterr().out
@@ -372,10 +372,12 @@ def test_live_config_steers_softer_and_spans_the_whole_throttle_range():
     assert live.kp < sim.kp and live.ki > 0
     assert live.glitch_filter and live.progressive_gain > 0
     assert live.pulse_off_s == 0.0  # the second real run stalled in curves while pulsing
-    # third run: 8.5-20 % became 0x96-0x98 -> straights now 100 % (--max-throttle), sharp curves ~0 %
-    assert live.max_speed == 100.0 and 0.0 < live.min_speed <= 2.0
+    # third run: 8.5-20 % became 0x96-0x98 -> straights now 100 % (--max-throttle); fourth run: curves
+    # at ~0 % (0x94) plus a 0x80 coast lost the momentum the car needs at full lock -> floor at 25 %
+    assert live.max_speed == 100.0 and 20.0 <= live.min_speed <= 30.0
     assert 0.0 < live.curve_slow_from < live.curve_slow_full      # slow for the curve ahead
-    assert 0.1 <= live.entry_coast_s <= 0.25 and live.speed_rise_per_s > 0.0
+    assert live.entry_coast_s == 0.0 and live.speed_rise_per_s > 0.0
+    assert live.near_weight >= live.far_weight                     # still corrects when it runs wide
 
 
 def test_glitch_filter_ignores_a_one_frame_detection_spike():
@@ -464,11 +466,11 @@ def test_cli_live_pid_file_overrides_only_its_own_keys(tmp_path):
 
 
 def test_live_controller_survives_video_delay_where_the_simulator_tuning_fails():
-    """0.32 s of command delay + a steering pull + deadband (what the real car showed), driven
-    through the live default throttle bytes (0x94-0x98, +2 steering boost)."""
-    rc = RCConfig(dry_run=True, steer_throttle_boost=2)
-    sim_race, _ = run_check(PIDConfig(), "oval", delay_frames=8, duration_s=15.0, rc=rc)
-    live_race, _ = run_check(live_pid_config(), "oval", delay_frames=8, duration_s=15.0, rc=rc)
+    """0.36 s of command delay + a steering pull + deadband + the steering load (what the real car
+    showed), driven through the live default throttle bytes (0x94-0x98, +4 steering boost)."""
+    rc = RCConfig(dry_run=True, steer_throttle_boost=4)
+    sim_race, _ = run_check(PIDConfig(), "oval", delay_frames=9, duration_s=15.0, rc=rc, steering_load=9)
+    live_race, _ = run_check(live_pid_config(), "oval", delay_frames=9, duration_s=15.0, rc=rc, steering_load=9)
     assert sim_race.off_track_events > 0
     assert live_race.off_track_events == 0 and live_race.progress_m > 1.5
 
@@ -485,5 +487,5 @@ def test_live_dry_run_writes_diagnostics_with_the_real_bytes(tmp_path):
     first = rows[1].split(",")
     assert first[9] == "0x80"  # start-confirm: does not drive on the very first frame
     throttles = [int(r.split(",")[9], 16) for r in rows[1:]]
-    assert all(t == 0x80 or DEFAULT_MIN_THROTTLE <= t <= DEFAULT_MAX_THROTTLE + 2 for t in throttles)  # + boost 2
+    assert all(t == 0x80 or DEFAULT_MIN_THROTTLE <= t <= DEFAULT_MAX_THROTTLE + 4 for t in throttles)  # + boost 4
     assert rows[0].endswith(",mode") and all(r.endswith(",AUTO") for r in rows[1:])  # who drove

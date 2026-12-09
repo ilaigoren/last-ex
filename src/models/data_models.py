@@ -10,7 +10,7 @@ immutable dataclasses. That keeps the stages independent and easy to test:
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from typing import Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 
@@ -30,6 +30,7 @@ class FramePacket:
     image: np.ndarray  # BGR image, H x W x 3
     index: int         # 0-based frame counter
     timestamp: float   # seconds since the source started (video time / sim time / wall time)
+    received: Optional[float] = None  # live only: time.monotonic() the frame arrived from the stream
 
 
 @dataclass(frozen=True)
