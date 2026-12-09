@@ -4,9 +4,9 @@ Scale matches the real course: a 1:64 toy car on a kids' play-mat whose
 two-lane road is ~11 cm wide (measured from the FPV videos, see
 docs/simulation_review.md).
 
-Ready-made tracks:  ``oval``, ``stadium``, ``bean``, ``random:<seed>``
+Ready-made tracks:  ``oval``, ``stadium``, ``bean``, ``playmat``, ``random:<seed>``
 Custom tracks:      ``Track.from_json("my_track.json")`` with
-                    ``{"name": "...", "road_width": 0.11, "points": [[x, y], ...]}``
+                    ``{"name": "...", "road_width": 0.11, "kerbs": false, "points": [[x, y], ...]}``
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ ROAD_HSV = (113, 80, 58)      # dark navy asphalt
 SAND_HSV = (22, 120, 200)     # sand / yellow areas next to the road
 GRASS_HSV = (55, 170, 150)    # green grass patches
 WHITE_BGR = (235, 235, 235)   # road markings
+KERB_RED_BGR = (45, 40, 200)  # red half of the red/white kerbs on the mat's sharp curves
 FLOOR_BGR = (120, 170, 205)   # wooden floor around the mat
 
 
@@ -36,7 +37,7 @@ class Track:
     """A closed track described by its center line."""
 
     def __init__(self, points: np.ndarray, road_width: float = 0.11, name: str = "custom",
-                 spacing: float = 0.005) -> None:
+                 spacing: float = 0.005, kerbs: bool = False) -> None:
         points = np.asarray(points, dtype=float)
         if points.ndim != 2 or points.shape[1] != 2 or len(points) < 4:
             raise ValueError("points must be an (N, 2) array with N >= 4")
@@ -44,6 +45,7 @@ class Track:
             points = points[:-1]
         self.name = name
         self.road_width = float(road_width)
+        self.kerbs = kerbs  # draw red/white kerbs on the outside of sharp curves
         self.points = self._resample(points, spacing)
         seg = np.diff(np.vstack([self.points, self.points[:1]]), axis=0)
         self.seg_len = np.linalg.norm(seg, axis=1)
@@ -79,16 +81,26 @@ class Track:
         tx, ty = self.tangents[0]
         return float(self.points[0, 0]), float(self.points[0, 1]), float(np.arctan2(ty, tx))
 
-    def min_turn_radius(self) -> float:
-        """Smallest radius of curvature along the center line (m)."""
+    def curvature(self) -> np.ndarray:
+        """Signed curvature (1/m) at every center-line point: + = left turn, - = right turn."""
         p = self.points
         a, b, c = np.roll(p, 1, axis=0), p, np.roll(p, -1, axis=0)
         ab, bc, ca = (np.linalg.norm(a - b, axis=1), np.linalg.norm(b - c, axis=1),
                       np.linalg.norm(c - a, axis=1))
-        cross = np.abs((b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0])
+        cross = (b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0]
+        return 2.0 * cross / (ab * bc * ca)
+
+    def min_turn_radius(self) -> float:
+        """Smallest radius of curvature along the center line (m)."""
         with np.errstate(divide="ignore"):
-            radius = ab * bc * ca / (2.0 * cross)
-        return float(np.min(radius))
+            return float(np.min(1.0 / np.abs(self.curvature())))
+
+    def turn_angles_deg(self, min_curvature: float = 1.0) -> Tuple[float, float]:
+        """Total (left, right) heading change in degrees, over curves tighter than 1/min_curvature m."""
+        k = self.curvature()
+        dtheta = np.degrees(k * self.seg_len)
+        sharp = np.abs(k) >= min_curvature
+        return float(dtheta[sharp & (k > 0)].sum()), float(-dtheta[sharp & (k < 0)].sum())
 
     # --------------------------------------------------------------- rendering
     def texture(self, px_per_m: float = 1000.0) -> Tuple[np.ndarray, float, Tuple[float, float]]:
@@ -121,6 +133,8 @@ class Track:
         cv2.polylines(road_mask, [center], True, 255, road_px, cv2.LINE_AA)
         noise = rng.normal(0, 6, (h, w, 1))
         img = np.where(road_mask[..., None] > 0, np.clip(img + noise, 0, 255), img).astype(np.uint8)
+        if self.kerbs:
+            self._draw_kerbs(img, to_px, line, px_per_m)
         # dashed white center line: 3 cm dash, 3 cm gap
         dash_pts = max(1, int(0.03 / (self.length / len(self.points))))
         for start in range(0, len(center), 2 * dash_pts):
@@ -129,6 +143,25 @@ class Track:
                 cv2.polylines(img, [seg], False, WHITE_BGR, line, cv2.LINE_AA)
         self._texture = (img, px_per_m, (float(x_min), float(y_max)))
         return self._texture
+
+    def _draw_kerbs(self, img: np.ndarray, to_px, line_px: int, px_per_m: float,
+                    max_radius: float = 0.4, kerb_w: float = 0.015, block: float = 0.02) -> None:
+        """Alternating red/white blocks just outside the edge line, on the outer side of sharp curves."""
+        k = self.curvature()
+        sharp = np.abs(k) >= 1.0 / max_radius
+        # The outside of a left turn (+k) is to the right of the direction of travel, and vice versa.
+        left_normal = np.column_stack([-self.tangents[:, 1], self.tangents[:, 0]])
+        offset = self.half_width + line_px / px_per_m + kerb_w / 2.0
+        kerb_pts = to_px(self.points - np.sign(k)[:, None] * offset * left_normal)
+        thickness = max(2, int(kerb_w * px_per_m))
+        step = self.length / len(self.points)
+        block_idx = (self.s / block).astype(int)
+        for i in np.flatnonzero(sharp & np.roll(sharp, -1)):
+            j = (i + 1) % len(self.points)
+            color = KERB_RED_BGR if block_idx[i] % 2 == 0 else WHITE_BGR
+            if np.hypot(*(kerb_pts[j] - kerb_pts[i])) < 3 * step * px_per_m:  # skip the wrap seam
+                cv2.line(img, tuple(np.round(kerb_pts[i]).astype(int)),
+                         tuple(np.round(kerb_pts[j]).astype(int)), color, thickness, cv2.LINE_AA)
 
     # ------------------------------------------------------------ constructors
     @classmethod
@@ -169,13 +202,61 @@ class Track:
             harmonics = [(k, a * 0.8, p) for k, a, p in harmonics]
         return track
 
+    @staticmethod
+    def _from_segments(segments, step: float = 0.005) -> np.ndarray:
+        """Center line drawn "turtle style": ("S", length), ("L" | "R", radius, degrees)."""
+        x = y = heading = 0.0
+        pts = [(x, y)]
+        for seg in segments:
+            if seg[0] == "S":
+                n = max(1, int(seg[1] / step))
+                for _ in range(n):
+                    x += np.cos(heading) * seg[1] / n
+                    y += np.sin(heading) * seg[1] / n
+                    pts.append((x, y))
+            else:
+                turn = 1.0 if seg[0] == "L" else -1.0
+                radius, angle = seg[1], np.radians(seg[2])
+                cx, cy = x - turn * radius * np.sin(heading), y + turn * radius * np.cos(heading)
+                n = max(2, int(radius * angle / step))
+                for i in range(1, n + 1):
+                    h = heading + turn * angle * i / n
+                    pts.append((cx + turn * radius * np.sin(h), cy - turn * radius * np.cos(h)))
+                heading += turn * angle
+                x, y = pts[-1]
+        return np.array(pts)
+
+    @classmethod
+    def playmat(cls, road_width: float = 0.11) -> "Track":
+        """Layout of the real assignment play-mat: sharp turns to BOTH sides.
+
+        Driven counter-clockwise: a start straight and a long climb on the right, a
+        right/left chicane on the top straight, then an inner S - a 180 deg LEFT hairpin
+        straight into a 180 deg RIGHT hairpin (same 22 cm radius, so the two steering
+        directions are tested on identical curves) - and back down to the start.
+        The two "closing" straights are solved so the loop closes exactly.
+        """
+        def segments(back: float, down: float):
+            return [("S", 0.9), ("L", 0.3, 90), ("S", 1.15), ("L", 0.3, 90),          # outer loop
+                    ("S", 0.3), ("R", 0.3, 45), ("L", 0.3, 45), ("S", 0.2),            # chicane
+                    ("L", 0.22, 180), ("S", 0.35), ("R", 0.22, 180),                   # the S
+                    ("S", back), ("L", 0.3, 90), ("S", down), ("L", 0.3, 90)]          # back to start
+
+        end = cls._from_segments(segments(0.0, 0.0))[-1]
+        back, down = float(end[0]), float(end[1])  # "back" runs west (-x), "down" runs south (-y)
+        if back <= 0 or down <= 0:
+            raise AssertionError("playmat layout does not close")  # pragma: no cover - fixed geometry
+        return cls(cls._from_segments(segments(back, down))[:-1], road_width, "playmat", kerbs=True)
+
     @classmethod
     def from_json(cls, path: str) -> "Track":
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-        return cls(np.array(data["points"]), data.get("road_width", 0.11), data.get("name", Path(path).stem))
+        return cls(np.array(data["points"]), data.get("road_width", 0.11), data.get("name", Path(path).stem),
+                   kerbs=bool(data.get("kerbs", False)))
 
     def to_json(self, path: str) -> None:
-        data = {"name": self.name, "road_width": self.road_width, "points": self.points[::5].round(4).tolist()}
+        data = {"name": self.name, "road_width": self.road_width, "kerbs": self.kerbs,
+                "points": self.points[::5].round(4).tolist()}
         Path(path).write_text(json.dumps(data), encoding="utf-8")
 
     @classmethod
@@ -186,7 +267,7 @@ class Track:
         if name.startswith("random"):
             seed = int(name.split(":", 1)[1]) if ":" in name else 0
             return cls.random(seed)
-        presets = {"oval": cls.oval, "stadium": cls.stadium, "bean": cls.bean}
+        presets = {"oval": cls.oval, "stadium": cls.stadium, "bean": cls.bean, "playmat": cls.playmat}
         if name not in presets:
             raise ValueError(f"unknown track '{name}', choose from {sorted(presets)} or random:<seed>")
         return presets[name]()

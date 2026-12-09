@@ -8,18 +8,41 @@ Measured on a Windows 11 laptop (CPU only, Python 3.13, OpenCV 5.1) with the def
 
 | Scenario | Laps | Clean | Best lap | Off-track | Mean \|lateral\| | Latency mean / p95 | Smoothness | Pass |
 |---|---|---|---|---|---|---|---|---|
-| oval | 9 | 9 | 6.6 s | 0 | 0.4 cm | 1.2 / 1.7 ms | 3.85 | ✅ |
-| stadium | 8 | 8 | 7.1 s | 0 | 0.5 cm | 0.9 / 1.1 ms | 3.77 | ✅ |
-| bean | 7 | 7 | 7.7 s | 0 | 0.4 cm | 0.9 / 1.1 ms | 2.58 | ✅ |
-| random:1 | 7 | 7 | 7.8 s | 0 | 0.3 cm | 0.9 / 1.1 ms | 2.28 | ✅ |
-| random:2 | 9 | 9 | 6.6 s | 0 | 0.4 cm | 0.9 / 1.1 ms | 2.87 | ✅ |
-| random:3 | 8 | 8 | 7.1 s | 0 | 0.3 cm | 0.9 / 1.1 ms | 2.62 | ✅ |
-| oval + noise/glare | 9 | 9 | 6.6 s | 0 | 0.4 cm | 0.9 / 1.0 ms | 10.21 | ✅ |
-| random:4 + noise/glare | 7 | 7 | 7.5 s | 0 | 0.4 cm | 0.9 / 1.2 ms | 10.06 | ✅ |
+| oval | 9 | 9 | 6.6 s | 0 | 0.3 cm | 2.5 / 3.3 ms | 4.25 | ✅ |
+| stadium | 8 | 8 | 7.2 s | 0 | 0.4 cm | 2.5 / 3.3 ms | 3.63 | ✅ |
+| bean | 7 | 7 | 7.7 s | 0 | 0.3 cm | 2.8 / 3.6 ms | 3.73 | ✅ |
+| **playmat** (left + right hairpins) | 4 | 4 | 12.0 s | 0 | 0.8 cm | 2.8 / 3.6 ms | 6.06 | ✅ |
+| random:1 | 7 | 7 | 7.8 s | 0 | 0.2 cm | 2.8 / 3.6 ms | 3.64 | ✅ |
+| random:2 | 8 | 8 | 6.6 s | 0 | 0.4 cm | 2.7 / 3.6 ms | 3.62 | ✅ |
+| random:3 | 8 | 8 | 7.1 s | 0 | 0.3 cm | 2.6 / 3.6 ms | 3.47 | ✅ |
+| oval + noise/glare | 9 | 9 | 6.6 s | 0 | 0.3 cm | 2.8 / 4.0 ms | 7.20 | ✅ |
+| random:4 + noise/glare | 7 | 7 | 7.4 s | 0 | 0.2 cm | 2.7 / 3.9 ms | 6.68 | ✅ |
+| **playmat + noise/glare** | 4 | 4 | 12.0 s | 0 | 0.8 cm | 2.8 / 4.2 ms | 8.54 | ✅ |
 
-**8/8 scenarios pass**, with 7–9 clean laps per minute and zero off-track events. The road is 11 cm wide,
-so the 0.3–0.5 cm mean error is under 10 % of the half-width. Camera noise doesn't cost laps, but the steering
-gets about 3× less smooth.
+**10/10 scenarios pass** with zero off-track events. The left-turning loops get 7–9 clean laps per minute. The road is 11 cm wide,
+so their 0.2–0.4 cm mean error is under 10 % of the half-width. Camera noise doesn't cost laps, but the steering
+gets about 2× less smooth. (Latency varies with machine load. This run measured 2.5–2.8 ms mean, while an earlier,
+busier run measured ~7 ms. Every value is far below the 40 ms frame budget.)
+
+### Left vs. right turns (`playmat`)
+`oval`, `stadium` and `bean` contain no right curve tighter than 1 m radius, so they never test
+steering to the right. `playmat` copies the real mat. Driven counter-clockwise, it has four 90° left
+corners, a right/left chicane, and an inner S: a 180° left hairpin straight into a 180° right hairpin, both
+with a 22 cm radius. The car drives 4 clean 12.0 s laps, with or without noise. The hairpins hold it to
+~0.6 m/s, so it gets fewer laps than on the loops. Lateral error was logged per curve direction
+(curvature radius < 50 cm; + = left of center) over the full 60 s race:
+
+| Track | Left curves: mean / worst | Right curves: mean / worst | Off-track |
+|---|---|---|---|
+| playmat | +1.08 / 1.85 cm | −1.12 / 1.85 cm | 0 |
+| playmat + noise/glare | +1.01 / 2.11 cm | −1.08 / 2.25 cm | 0 |
+| playmat mirrored (lefts ↔ rights) | +1.16 / 2.05 cm | −0.98 / 1.86 cm | 0 |
+| playmat mirrored + noise/glare | +0.90 / 2.04 cm | −0.90 / 1.97 cm | 0 |
+
+On both sides the car cuts toward the inside of the curve by about the same ~1 cm. Mirroring the track
+mirrors the numbers, so the detector and controller have no left/right bias, and no fix was needed.
+`tests/test_integration_loop.py::test_playmat_left_and_right_turns_are_driven_symmetrically` keeps this
+checked: |mean left| and |mean right| must stay within 5 mm of each other.
 
 ### Effect of tuning (`python main.py tune --trials 16 --duration 30`)
 | Configuration | Training score | Typical lap | Held-out tracks |
@@ -32,44 +55,43 @@ means more laps. The derivative gain is what keeps faster driving stable.
 
 ## 2. Real FPV videos (`python main.py video-overlay --input videos/<file>.mp4`)
 
-| Video | Frames | FPS | Lane found | Latency mean / p95 | Processing speed (incl. 2× 1080p encoding) | Outputs |
-|---|---|---|---|---|---|---|
-| `2026110811243200.mp4` → `outputs/video_1` | 893 | 25.02 | 93.3 % | 2.9 / 4.0 ms | 36.3 fps | original.mp4, overlay.mp4, log.csv |
-| `2026110811251900.mp4` → `outputs/video_2` | 712 | 24.96 | 93.1 % | 2.8 / 3.9 ms | 36.3 fps | ✓ |
-| `2026110811270800.mp4` → `outputs/video_3` | 736* | 24.81 | 93.5 % | 2.8 / 4.0 ms | 36.4 fps | ✓ |
+| Video | Frames | FPS (source = overlay) | Lane found | On the dashes | Latency mean / p95 | Processing speed (incl. 2× 1080p encoding) | Outputs |
+|---|---|---|---|---|---|---|---|
+| `2026110811243200.mp4` → `outputs/video_1` | 893 | 25.02 | 98.5 % | 88.0 % | 8.6 / 13.3 ms | 17.4 fps | original.mp4, overlay.mp4, log.csv |
+| `2026110811251900.mp4` → `outputs/video_2` | 712 | 24.96 | 97.9 % | 89.6 % | 7.6 / 12.5 ms | 19.1 fps | ✓ |
+| `2026110811270800.mp4` → `outputs/video_3` | 736* | 24.81 | 98.5 % | 77.9 % | 7.9 / 12.3 ms | 17.2 fps | ✓ |
+
+"On the dashes" = frames whose trace is anchored on at least two white center-line dashes.
 
 \* The file header says 739 frames, but only 736 can be decoded (container quirk). All 736 are processed and logged.
 
 Checks:
 * Both output videos keep the source resolution (1920×1080) and FPS, and have the **same frame count as the CSV**.
 * `log.csv` has the header `time,frame,wheel,speed`. `time = frame / fps` (synchronised with the video), Wheel stays within 0…100 (50 = straight) and Speed within 0…100.
-* Latency is about **14× below** the 40 ms frame budget at 25 fps (~3 ms mean, ~4 ms p95).
-* The yellow line bends with the road (a quadratic fit for drawing only; steering still uses the stable straight-line fit)
-  and is smoothed over frames: an EMA with α = 0.35 on the curve's polynomial coefficients (so the whole curve
-  moves rigidly and stays locked to the road), and a single-frame jump of more than 12 % of the width gets only
-  a quarter of that weight (a jump that persists is followed normally). When the lane drops
-  out, the last line stays on screen for up to 3 frames (the frame is still reported as lost to the PID), and the
-  smoothing resets after > 3 lost frames. Display only: `offset` / `lookahead_offset` are not smoothed.
-  Frame-to-frame movement of the drawn line on video 1 (1920 px wide, mean |Δx| over the drawn points):
+* Latency is about **3–5× below** the 40 ms frame budget at 25 fps (~8 ms mean, ~13 ms p95).
+* The yellow line rides on the **white dashed center line**: on each scanline the center is the dash centroid,
+  gaps between dashes use the asphalt middle shifted onto the dash line, and past the scanlines the line hops from
+  dash to dash in 2D (sharp bends, roads running sideways). It is drawn as a smooth curve along the arc length and
+  smoothed with an adaptive EMA (α = 0.3 when steady, up to 0.6 when the line really moves; a single-frame jump of
+  more than 15 % of the width gets a quarter of the steady weight). The line is held for up to 3 lost frames and
+  the smoothing resets after > 3. Display only: `offset` / `lookahead_offset` are not smoothed.
+  Drawn-line motion on videos 1+2 (mean distance between consecutive lines, 1920 px wide), and how often the
+  near end reverses direction (twitching):
 
-  | Drawn line | Mean | p95 | Max |
+  | Drawn line | Mean move | p95 | Near-end reversals |
   |---|---|---|---|
-  | Raw fit | 105 px | 330 px | 1176 px |
-  | EMA α = 0.35 | 54 px | 155 px | 684 px |
-  | EMA α = 0.22 + outlier damping | 38 px | 108 px | 479 px |
-  | EMA α = 0.18 + outlier damping + 1.2 %/frame per-point step cap | 16 px | 23 px | 23 px |
-  | EMA α = 0.35 on coefficients + outlier damping (current) | 50 px | 153 px | 676 px |
+  | Old (asphalt middle, EMA on coefficients) | 38 px | 118 px | 22.6 % |
+  | New, raw (no smoothing) | 92 px | 324 px | 45.9 % |
+  | New, adaptive EMA 0.3 → 0.6 (current) | 54 px | 179 px | 23.5 % |
 
-  The per-point step cap gave the smallest numbers but made the line lag and snake in turns (the points could
-  not keep up with the road and moved independently), so it was removed: the current line moves more per frame
-  because it follows the road.
+  The new line moves more because it follows the dashes through turns; it twitches no more than the old one.
 
 * The green steering arrow shows an EMA (α = 0.20) of the commanded wheel, so it glides instead of twitching.
 
 * The HUD numbers show the average of the last 5 commands and refresh every 5 frames (5×/s), so they can be
   read without pausing. "LANE LOST" still appears on the exact frame. Display only: the steering offsets and the
   commands sent to the car and written to `log.csv` are exactly per-frame.
-* The ~7 % "lane lost" frames are mostly ones where the human driver pointed the car at a wall or off the mat.
+* The ~2 % "lane lost" frames are mostly ones where the human driver pointed the car at a wall or off the mat.
   A few still show road at a sharp angle or across an intersection. In those frames the controller holds its
   last steering at crawl speed, as designed.
 * These videos were driven by a human, so the logged commands show what *our* controller would have done. They cannot be scored as laps.
@@ -88,7 +110,7 @@ Recordings: `outputs/live/original.mp4`, `overlay.mp4`, `log.csv`.
 
 ## 4. Conclusions
 * A **classical CV pipeline** (HSV asphalt mask + scanline tracing + perspective width model) is accurate
-  and fast enough for this task. It needs no training data and no GPU, and runs in ~3 ms per 1080p frame.
+  and fast enough for this task. It needs no training data and no GPU, and runs in ~8 ms per 1080p frame.
 * **Calibrating on real footage mattered.** The first simulator guessed a road ~3× too wide relative to the
   camera height. Measuring the real road-width/height ratio (~2.2) fixed the detector's edge estimates
   and raised the real-video detection rate from ~85 % to ~93 %.

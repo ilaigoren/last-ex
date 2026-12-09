@@ -2,21 +2,36 @@
 
 What the real track looks like (measured from the course videos, 1920x1080 @ 25 fps):
   * The road is a dark navy play-mat: HSV hue 100-125, saturation 35-150, value 20-110.
-  * Road markings are white (low saturation, value > 170): dashed center line + edge lines.
+  * Road markings are white (low saturation, bright): dashed center line + edge lines.
   * Next to the road: sand/yellow areas, green grass, red/white kerbs, then a wooden floor.
   * The camera sits a few cm above the mat, so the road only starts ~55% down the frame.
 
-How the detector works (simple on purpose):
+How the detector works:
   1. Shrink the frame to ``process_width`` pixels wide (speed).
   2. Keep only the region of interest (ROI): the lower part of the image.
   3. Mark "asphalt" pixels with an HSV colour range, then close small gaps
      (white dashes, glare speckles) with a wide morphological kernel.
-  4. Walk a handful of horizontal scanlines from the bottom up. On each one,
-     find the run of road pixels that continues the run below it, and take its
-     middle as the lane center. If only one road edge is visible we estimate
-     the other edge from the expected road width at that row (perspective).
-  5. Fit a straight line through the centers for the near and far offsets
-     (stable steering), and a gentle curve for the drawn yellow center line.
+  4. Find the white dashes of the center line: pixels that are unsaturated and
+     much brighter than this frame's asphalt (a ratio, so dim dashes in dark clips
+     count too) with asphalt on both sides of them. Connected blobs that are too
+     small or too long to be a dash at their depth (speckles, edge lines, glare)
+     are dropped.
+  5. Walk dense horizontal scanlines from the bottom up. On each one, find the
+     road run that continues the trace below it. If a dash lies on the scanline
+     near the expected center, the center IS the dash centroid. Otherwise (a gap
+     between dashes) use the middle of the asphalt run, shifted by the offset
+     between dash and asphalt middle measured on nearby rows, so the gap rows
+     line up with the dashes instead of pulling the line sideways.
+     If the trace found (almost) no dashes, it is retried from the lowest dash of
+     the longest dash chain in the lower ROI.
+  6. Where the scanlines stop (sharp bend, road running sideways across the
+     image), follow the dashes as a 2D chain: from the last dash, hop to the
+     next dash blob roughly in the direction of travel (or along the last dash's
+     own axis, when the road turns sideways).
+  7. Steering: a straight line through the scanline centers gives the near and
+     far offsets (not smoothed). Drawing: a smooth parametric curve x(s), y(s)
+     along the arc length through all points (so it can run sideways), with an
+     adaptive exponential moving average over time.
 """
 
 from __future__ import annotations
@@ -24,7 +39,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, NamedTuple, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -39,7 +54,7 @@ class LaneDetectorConfig:
     roi_top: float = 0.55          # ROI starts at this fraction of image height
     roi_bottom: float = 1.0        # ...and ends here
     horizon: float = 0.48          # where the road would vanish (fraction of height)
-    n_scanlines: int = 12
+    n_scanlines: int = 28
     near_row: float = 0.85         # where "offset" is measured, as fraction of the ROI
     far_row: float = 0.20          # where "lookahead_offset" is measured
     # HSV range of the dark navy road (OpenCV hue is 0-179)
@@ -60,12 +75,54 @@ class LaneDetectorConfig:
     # road edges are visible.
     width_slope: float = 2.2
     width_learning_rate: float = 0.1
+
+    # ---- dashed center line (all pixel sizes at process_width resolution)
+    dash_max_saturation: int = 80     # dashes are white / light grey
+    # Brightness relative to the frame's own road (median V of the road mask): dashes are
+    # ~3x brighter than the asphalt, the grey chevrons and the mat texture only ~2x. This
+    # keeps dim dashes in dark clips and drops chevrons in bright ones.
+    dash_value_ratio: float = 2.3
+    dash_min_value: int = 80          # absolute floor
+    dash_vertical_bridge_px: int = 10  # asphalt above AND below (dashes of sideways roads)
+    dash_min_area: int = 2
+    dash_area_per_depth2: float = 0.004  # near dashes are big: min area = this * depth^2
+    dash_min_on_road_fraction: float = 0.5  # share of a blob with asphalt on both sides
+    dash_max_length_fraction: float = 0.17  # longer blobs are edge lines, not dashes
+    # A dash on a scanline is used when it lies within this fraction of the road width
+    # (at that depth) of the expected center.
+    dash_margin_fraction: float = 0.35
+    dash_min_margin_px: float = 5.0
+    # Gap rows (asphalt middles) farther than this fraction of the road width from the
+    # line through the dash points are dropped.
+    gap_tolerance_fraction: float = 0.2
+    # Weight of a dash row in the fits: the same as a row that saw both road edges. Gap
+    # rows are already shifted onto the dash line, and equal weights keep the fit from
+    # wobbling as the dashes scroll past the scanlines (steadier steering).
+    dash_weight: float = 1.0
+    # 2D dash chain beyond the scanlines (sharp curves, sideways road):
+    chain_max_dashes: int = 8
+    chain_gap_factor: float = 1.1     # max step = factor * road width at that depth
+    chain_min_gap_px: float = 8.0
+    chain_max_turn_deg: float = 50.0  # max change of direction from one dash to the next
+    chain_max_total_turn_deg: float = 100.0  # ...and over the whole chain (no hooks)
+    # A dash is elongated along the road: for blobs at least this elongated (major/minor
+    # axis), the step to it must agree with its own axis within chain_axis_tolerance_deg.
+    chain_axis_min_elongation: float = 1.8
+    chain_axis_tolerance_deg: float = 35.0
+
     # The drawn yellow line only (steering offsets are NOT smoothed, so the PID stays
-    # responsive): exponential moving average of the curve's polynomial coefficients
-    # (and row range), weight of the newest frame. Smoothing the coefficients moves the
-    # whole curve rigidly, so it stays locked to the road instead of snaking.
-    draw_smoothing_alpha: float = 0.35
-    draw_n_points: int = 16
+    # responsive): an exponential moving average of the curve, taken point by point at
+    # the same arc length from the car, so the whole line glides instead of snaking.
+    # The EMA weight of the newest frame adapts to how far the line moved (mean shift):
+    # draw_smoothing_alpha while it is steady (no twitching), rising linearly to
+    # draw_fast_alpha between the two shift thresholds (fractions of the width), so the
+    # line keeps up with real turns instead of lagging behind them.
+    draw_smoothing_alpha: float = 0.3
+    draw_fast_alpha: float = 0.6
+    draw_fast_from_fraction: float = 0.015
+    draw_fast_full_fraction: float = 0.08
+    draw_n_points: int = 24
+    draw_extend_fraction: float = 0.35  # max gap (of the ROI height) bridged to the bottom
     # When the lane drops out for a frame or two, keep drawing the last line this many
     # frames (the frame is still reported as lost: found=False, the PID sees no line).
     draw_hold_frames: int = 3
@@ -73,7 +130,7 @@ class LaneDetectorConfig:
     # A drawn line that suddenly lands this far away (mean shift, fraction of the width)
     # for ONE frame is probably a detection glitch: it gets only draw_outlier_damping of
     # the normal weight. If the jump is still there next frame, it is real and is followed.
-    draw_outlier_fraction: float = 0.12
+    draw_outlier_fraction: float = 0.15
     draw_outlier_damping: float = 0.25
 
     # --------------------------------------------------- save / load (calibrate mode)
@@ -92,21 +149,61 @@ class LaneDetectorConfig:
         return cls(**values)
 
 
+def _fit_line(rows, xs, weights) -> Optional[Tuple[float, float]]:
+    """Weighted least-squares line x = slope * row + intercept.
+
+    Closed form in plain Python: it runs once per scanline on a handful of points,
+    where numpy's call overhead would dominate.
+    """
+    sw = sum(weights)
+    if len(rows) < 2 or sw <= 0:
+        return None
+    rm = sum(w * r for w, r in zip(weights, rows)) / sw
+    xm = sum(w * x for w, x in zip(weights, xs)) / sw
+    var = sum(w * (r - rm) ** 2 for w, r in zip(weights, rows))
+    if var < 1e-9:
+        return None
+    slope = sum(w * (r - rm) * (x - xm) for w, r, x in zip(weights, rows, xs)) / var
+    return slope, xm - slope * rm
+
+
+class _Masks(NamedTuple):
+    road: np.ndarray       # uint8 road mask of the ROI
+    dash: np.ndarray       # bool, pixels of accepted dash blobs
+    labels: np.ndarray     # int32 blob label of every bright pixel (0 = none)
+    centroids: np.ndarray  # (n_labels, 2) blob centroids (x, row); only accepted ones are used
+    accepted: np.ndarray   # bool per label
+    roi_top: int           # first ROI row at process resolution
+    axes: np.ndarray       # (n_labels, 2) unit main axis of each blob (x, row)
+    elongation: np.ndarray  # major / minor axis length per blob
+
+
+class _Point(NamedTuple):
+    x: float
+    row: float
+    weight: float
+    is_dash: bool
+    asphalt_x: Optional[float]  # asphalt-run middle on this row (None if not informative)
+
+
 class CVLaneDetector(LaneDetector):
-    """Classical-CV lane-center detector (no training data needed)."""
+    """Classical-CV lane-center detector that locks onto the white dashed center line."""
 
     def __init__(self, config: Optional[LaneDetectorConfig] = None) -> None:
         self.config = config or LaneDetectorConfig()
-        self._width_slope = self.config.width_slope
+        cfg = self.config
+        self._width_slope = cfg.width_slope
         self._last_bottom_x: Optional[float] = None  # in normalised [0, 1] image coords
-        self._draw_state: Optional[np.ndarray] = None  # smoothed [a, b, c, y_lo, y_hi] of the drawn line
+        self._draw_state: Optional[np.ndarray] = None  # smoothed (n, 2) drawn points, near -> far
         self._lost_frames = 0
         self._jump_frames = 0  # consecutive frames whose drawn line jumped far
         self._drawn: Tuple[Tuple[int, int], ...] = ()  # last drawn points (held while lost)
-        kw, kh = self.config.close_kernel
+        kw, kh = cfg.close_kernel
         self._kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (kw, kh))
         self._open_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
-        self._bridge_kernel = np.ones((1, self.config.white_bridge_px), np.uint8)
+        self._bridge_kernel = np.ones((1, cfg.white_bridge_px), np.uint8)
+        self._vbridge_kernel = np.ones((cfg.dash_vertical_bridge_px, 1), np.uint8)
+        self._cos_max_turn = float(np.cos(np.radians(cfg.chain_max_turn_deg)))
 
     def reset(self) -> None:
         self._width_slope = self.config.width_slope
@@ -119,26 +216,19 @@ class CVLaneDetector(LaneDetector):
     # ------------------------------------------------------------------ public
     def road_mask(self, frame: np.ndarray) -> Tuple[np.ndarray, int]:
         """Binary road mask of the ROI (at process resolution) and its top row."""
-        cfg = self.config
-        h0, w0 = frame.shape[:2]
-        w = cfg.process_width
-        h = max(1, int(round(h0 * w / w0)))
-        small = cv2.resize(frame, (w, h), interpolation=cv2.INTER_AREA)
-        y0, y1 = int(cfg.roi_top * h), int(cfg.roi_bottom * h)
-        hsv = cv2.cvtColor(small[y0:y1], cv2.COLOR_BGR2HSV)
-        mask = cv2.inRange(hsv, np.array(cfg.asphalt_lower), np.array(cfg.asphalt_upper))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, self._open_kernel)
-        white = (hsv[..., 1] <= cfg.white_max_saturation) & (hsv[..., 2] >= cfg.white_min_value)
-        asphalt_on_right = cv2.dilate(mask, self._bridge_kernel, anchor=(0, 0)) > 0
-        asphalt_on_left = cv2.dilate(mask, self._bridge_kernel, anchor=(cfg.white_bridge_px - 1, 0)) > 0
-        mask[white & asphalt_on_left & asphalt_on_right] = 255
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, self._kernel)
-        return mask, y0
+        masks = self._masks(frame)
+        return masks.road, masks.roi_top
+
+    def dash_mask(self, frame: np.ndarray) -> Tuple[np.ndarray, int]:
+        """Binary mask of the accepted center-line dashes in the ROI, and its top row."""
+        masks = self._masks(frame)
+        return masks.dash.astype(np.uint8) * 255, masks.roi_top
 
     def detect(self, frame: np.ndarray) -> DetectionResult:
         cfg = self.config
         h0, w0 = frame.shape[:2]
-        mask, y0 = self.road_mask(frame)
+        masks = self._masks(frame)
+        mask, y0 = masks.road, masks.roi_top
         rh, w = mask.shape
         scale = w0 / float(w)
         roi_top_px = int(round(y0 * scale))
@@ -146,36 +236,26 @@ class CVLaneDetector(LaneDetector):
             return self._lost(roi_top_px)
         horizon_y = cfg.horizon * (h0 / scale)
 
-        rows = np.linspace(rh - 1, 0, cfg.n_scanlines).astype(int)  # bottom -> top
-        ref_x = (self._last_bottom_x if self._last_bottom_x is not None else 0.5) * w
-        centers: List[Tuple[float, float, float]] = []  # (x, row, weight)
-        road_rows = 0
-        for r in rows:
-            found = self._center_on_row(mask[r], ref_x, (y0 + r) - horizon_y)
-            if found is None:
-                if road_rows:  # road ended (e.g. the mat border) -> stop climbing
-                    break
-                continue
-            road_rows += 1
-            cx, weight = found
-            if weight == 0.0:  # road fills the whole row: no lateral information
-                continue
-            if centers and abs(cx - ref_x) > cfg.max_jump_fraction * w:
-                if len(centers) > 1:
-                    break  # an established trace jumped: keep what we have
-                centers = []  # a single near row disagreed: it was the wrong run, start over
-            centers.append((cx, float(r), weight))
-            ref_x = cx
-
+        centers, road_rows, used_labels = self._scan(masks, horizon_y)
+        if sum(c.is_dash for c in centers) < 2:
+            # The trace missed the dashes (e.g. it started on a dark border pattern, or
+            # followed last frame's wrong line): retry from the longest dash chain.
+            seed = self._dash_seed(masks, horizon_y)
+            if seed is not None:
+                retry = self._scan(masks, horizon_y, seed_x=seed)
+                if sum(c.is_dash for c in retry[0]) > sum(c.is_dash for c in centers):
+                    centers, road_rows, used_labels = retry
         if len(centers) < cfg.min_valid_rows:
             self._last_bottom_x = None
             return self._lost(roi_top_px)
 
-        xs = np.array([c[0] for c in centers])
-        ys = np.array([c[1] for c in centers])
+        xs = np.array([c.x for c in centers])
+        ys = np.array([c.row for c in centers])
+        weights = np.array([c.weight for c in centers])
         # A weighted straight line is plenty for steering and never produces wild
-        # curves at the far end. Rows that saw both road edges count the most.
-        coeffs = np.polyfit(ys, xs, 1, w=np.array([c[2] for c in centers]))  # for steering
+        # curves at the far end. Dash rows and rows that saw both road edges count most;
+        # rows that saw one edge only count less.
+        coeffs = np.polyfit(ys, xs, 1, w=weights)
         # Only interpolate inside the rows we actually measured: extrapolating a
         # far-away curve down to the car's nose would exaggerate the error.
         y_lo, y_hi = float(ys.min()), float(ys.max())
@@ -186,28 +266,391 @@ class CVLaneDetector(LaneDetector):
         far_x = float(np.clip(np.polyval(coeffs, y_far), 0, w - 1))
         self._last_bottom_x = float(np.clip(xs[0], 0, w - 1)) / w
 
-        # The drawn yellow line may bend with the road: a weighted quadratic through
-        # the measured centers, drawn only between the measured rows (no extrapolation).
-        weights = np.array([c[2] for c in centers])
-        draw_coeffs = (np.polyfit(ys, xs, 2, w=weights) if len(centers) >= 4
-                       else np.concatenate(([0.0], coeffs)))  # a straight line as a quadratic
-        a, b, c, y_lo_s, y_hi_s = self._smooth_drawn_line(np.array([*draw_coeffs, y_lo, y_hi]), w)
-        y_draw = np.linspace(y_lo_s, y_hi_s, cfg.draw_n_points)
-        x_draw = np.clip(np.polyval((a, b, c), y_draw), 0, w - 1)
+        # The drawn yellow line: scanline centers, then the dash chain beyond them,
+        # joined by a smooth curve along the arc length (so it may bend sideways).
+        # The chain starts at the last dash the scanlines found; where it finds more
+        # dashes, they replace the asphalt-only rows above that dash (when the road
+        # turns sideways those rows just run straight on).
+        start = max((i for i, c in enumerate(centers) if c.is_dash), default=len(centers) - 1)
+        chain = self._follow_dashes(masks, centers[:start + 1], used_labels, horizon_y)
+        base = centers[:start + 1] if chain else centers
+        path = np.array([(c.x, c.row) for c in base] + [(p[0], p[1]) for p in chain], float)
+        path_w = np.concatenate([[c.weight for c in base], np.full(len(chain), cfg.dash_weight)])
+        curve = self._extend_to_bottom(self._fit_path(path, path_w, bendy=len(chain) >= 2), rh)
+        smoothed = self._smooth_drawn_line(curve, w)
+        smoothed = np.clip(smoothed, [0, 0], [w - 1, rh - 1])
+        # Original-frame pixels, far end first so the last point is the one nearest the car.
         points = tuple(
-            (int(round(x * scale)), int(round((y + y0) * scale))) for x, y in zip(x_draw, y_draw)
+            (int(round(x * scale)), int(round((y + y0) * scale))) for x, y in smoothed[::-1]
         )
         self._drawn = points
         return DetectionResult(
             found=True,
             offset=(near_x - half) / half,
             lookahead_offset=(far_x - half) / half,
-            confidence=road_rows / float(cfg.n_scanlines),
+            confidence=min(1.0, road_rows / float(cfg.n_scanlines)),
             center_points=points,
             roi_top=roi_top_px,
         )
 
-    # ----------------------------------------------------------------- helpers
+    # ----------------------------------------------------------------- masks
+    def _masks(self, frame: np.ndarray) -> _Masks:
+        cfg = self.config
+        h0, w0 = frame.shape[:2]
+        w = cfg.process_width
+        h = max(1, int(round(h0 * w / w0)))
+        y0, y1 = int(cfg.roi_top * h), int(cfg.roi_bottom * h)
+        # Crop the ROI before shrinking: resizing the whole 1080p frame is the slowest step.
+        r0, r1 = int(round(y0 * h0 / h)), max(int(round(y1 * h0 / h)), int(round(y0 * h0 / h)) + 1)
+        small = cv2.resize(frame[r0:min(r1, h0)], (w, max(1, y1 - y0)), interpolation=cv2.INTER_AREA)
+        hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+        asphalt = cv2.inRange(hsv, np.array(cfg.asphalt_lower), np.array(cfg.asphalt_upper))
+        asphalt = cv2.morphologyEx(asphalt, cv2.MORPH_OPEN, self._open_kernel)
+        bp = cfg.white_bridge_px
+        on_right = cv2.dilate(asphalt, self._bridge_kernel, anchor=(0, 0)) > 0
+        on_left = cv2.dilate(asphalt, self._bridge_kernel, anchor=(bp - 1, 0)) > 0
+
+        road = asphalt.copy()
+        sat, val = hsv[..., 1], hsv[..., 2]
+        white = (sat <= cfg.white_max_saturation) & (val >= cfg.white_min_value)
+        road[white & on_left & on_right] = 255
+        road = cv2.morphologyEx(road, cv2.MORPH_CLOSE, self._kernel)
+
+        # Dashes: unsaturated, much brighter than this frame's asphalt, asphalt on both
+        # sides (left/right, or above/below for dashes of a road running sideways).
+        vp = cfg.dash_vertical_bridge_px
+        below = cv2.dilate(asphalt, self._vbridge_kernel, anchor=(0, 0)) > 0
+        above = cv2.dilate(asphalt, self._vbridge_kernel, anchor=(0, vp - 1)) > 0
+        road_v = val[asphalt > 0]
+        min_v = max(float(cfg.dash_min_value),
+                    cfg.dash_value_ratio * float(np.median(road_v)) if road_v.size else 0.0)
+        bright = (sat <= cfg.dash_max_saturation) & (val >= min_v)
+        # Blobs are measured whole (before the asphalt test), so a glare spot or an edge
+        # line is judged by its full size and never splits into dash-sized pieces.
+        n, labels, stats, centroids = cv2.connectedComponentsWithStats(bright.astype(np.uint8),
+                                                                       connectivity=8)
+        bw = stats[:, cv2.CC_STAT_WIDTH].astype(float)
+        bh = stats[:, cv2.CC_STAT_HEIGHT].astype(float)
+        area = stats[:, cv2.CC_STAT_AREA].astype(float)
+        on_road = (on_left & on_right) | (above & below)
+        on_road_fraction = np.bincount(labels[bright], weights=on_road[bright], minlength=n) / \
+            np.maximum(area, 1.0)
+        # Perspective: a dash near the car is big, far away only a few pixels; an edge
+        # line or a glare spot is longer than a dash at any depth.
+        depth = np.maximum(y0 + centroids[:, 1] - cfg.horizon * h, 1.0)
+        min_area = np.maximum(cfg.dash_min_area, cfg.dash_area_per_depth2 * depth ** 2)
+        max_length = np.minimum(cfg.dash_max_length_fraction * w, 4.0 + 0.6 * self._width_slope * depth)
+        accepted = (area >= min_area) & (np.hypot(bw, bh) <= max_length) & \
+                   (on_road_fraction >= cfg.dash_min_on_road_fraction)
+        accepted[0] = False  # background
+        dash = accepted[labels]
+        axes, elongation = self._blob_axes(labels, centroids)
+        return _Masks(road, dash, labels, centroids, accepted, y0, axes, elongation)
+
+    @staticmethod
+    def _blob_axes(labels: np.ndarray, centroids: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """Main axis direction and elongation of every blob, from its second moments."""
+        n = centroids.shape[0]
+        rows, cols = np.nonzero(labels)
+        lab = labels[rows, cols]
+        count = np.maximum(np.bincount(lab, minlength=n), 1)
+        dx = cols - centroids[lab, 0]
+        dy = rows - centroids[lab, 1]
+        sxx = np.bincount(lab, dx * dx, n) / count
+        syy = np.bincount(lab, dy * dy, n) / count
+        sxy = np.bincount(lab, dx * dy, n) / count
+        angle = 0.5 * np.arctan2(2 * sxy, sxx - syy)
+        root = np.sqrt(((sxx - syy) / 2) ** 2 + sxy ** 2)
+        major = (sxx + syy) / 2 + root
+        minor = np.maximum((sxx + syy) / 2 - root, 1e-3)
+        axes = np.column_stack([np.cos(angle), np.sin(angle)])
+        return axes, np.sqrt(np.maximum(major, 0.0) / minor)
+
+    # ----------------------------------------------------------- scanlines
+    def _scan(self, masks: _Masks, horizon_y: float,
+              seed_x: Optional[float] = None) -> Tuple[List[_Point], int, set]:
+        """Bottom-up scanline trace. Returns the centers, road rows seen, dash labels used.
+
+        With ``seed_x`` (a dash chain's lowest dash) the trace starts there and ignores
+        asphalt-only rows until it has reached the first dash.
+        """
+        cfg = self.config
+        mask, y0 = masks.road, masks.roi_top
+        rh, w = mask.shape
+        rows = np.unique(np.linspace(rh - 1, 0, cfg.n_scanlines).astype(int))[::-1]  # bottom -> top
+        if seed_x is not None:
+            ref_x = seed_x
+        else:
+            ref_x = (self._last_bottom_x if self._last_bottom_x is not None else 0.5) * w
+        centers: List[_Point] = []
+        used_labels: set = set()
+        road_rows = 0
+        road_runs = self._runs_per_row(mask[rows])
+        dash_runs = self._runs_per_row(masks.dash[rows])
+        for r, runs, dashes in zip(rows, road_runs, dash_runs):
+            depth = (y0 + r) - horizon_y
+            found = self._center_on_row(mask[r], ref_x, depth, runs)
+            if found is None:
+                if road_rows:  # road ended (e.g. the mat border) -> stop climbing
+                    break
+                continue
+            road_rows += 1
+            ax, aweight = found
+            margin = max(cfg.dash_min_margin_px,
+                         cfg.dash_margin_fraction * self._width_slope * max(depth, 1.0))
+            dash_x = None
+            for pred in self._predict(centers, r, ref_x, ax if aweight == 1.0 else None,
+                                      seeded=seed_x is not None):
+                dash_x = self._dash_on_row(dashes, pred, margin)
+                if dash_x is not None:
+                    break
+            if dash_x is not None:
+                point = _Point(dash_x, float(r), cfg.dash_weight, True, ax if aweight > 0 else None)
+            elif aweight > 0:
+                point = _Point(ax, float(r), aweight, False, ax)
+            else:  # road fills the whole row and no dash here: no lateral information
+                continue
+            if seed_x is not None and not point.is_dash and not any(c.is_dash for c in centers):
+                continue  # seeded: wait for the seed dash before trusting asphalt rows
+            if centers and abs(point.x - ref_x) > cfg.max_jump_fraction * w:
+                if not point.is_dash and any(c.is_dash for c in centers):
+                    continue  # the dashes lead the trace: ignore a stray asphalt estimate
+                if len(centers) > 1:
+                    break  # an established trace jumped: keep what we have
+                centers = []  # a single near row disagreed: it was the wrong run, start over
+                used_labels = set()
+            if point.is_dash:
+                label = int(masks.labels[r, min(max(int(round(point.x)), 0), w - 1)])
+                if label:
+                    used_labels.add(label)
+            centers.append(point)
+            ref_x = point.x
+        centers = self._consistent_with_dashes(self._align_gaps(centers), y0, horizon_y)
+        return centers, road_rows, used_labels
+
+    def _predict(self, centers: List[_Point], row: float, ref_x: float,
+                 asphalt_x: Optional[float], seeded: bool = False) -> List[float]:
+        """Where the center should be on ``row``, best guess first.
+
+        Once dashes lead the trace: extrapolate the last few points. Before that: where
+        last frame's line crossed this row (tracking), then the asphalt middle / trace.
+        """
+        if any(c.is_dash for c in centers):
+            tail = centers[-6:]
+            line = _fit_line([c.row for c in tail], [c.x for c in tail], [c.weight for c in tail])
+            return [line[0] * row + line[1]] if line is not None else [ref_x]
+        if seeded:
+            return [ref_x]
+        guesses = []
+        if self._draw_state is not None:
+            rows = self._draw_state[:, 1]
+            k = int(np.argmin(np.abs(rows - row)))
+            if abs(rows[k] - row) <= 3.0:
+                guesses.append(float(self._draw_state[k, 0]))
+        guesses.append(asphalt_x if asphalt_x is not None else ref_x)
+        return guesses
+
+    @staticmethod
+    def _dash_on_row(dash_runs: List[Tuple[int, int]], pred: float, margin: float) -> Optional[float]:
+        """Centroid of the dash pixels on a scanline nearest to ``pred`` (within ``margin``)."""
+        lo, hi = pred - margin, pred + margin
+        best = None
+        for start, end in dash_runs:
+            a, b = max(start, lo), min(end - 1, hi)  # the part of the dash inside the window
+            if a > b:
+                continue
+            cx = (start + end - 1) / 2.0
+            if best is None or abs(cx - pred) < abs(best - pred):
+                best = cx
+        return best
+
+    @staticmethod
+    def _align_gaps(centers: List[_Point]) -> List[_Point]:
+        """Shift gap rows (asphalt middles) by the dash-vs-asphalt offset of nearby dash rows."""
+        pairs = [(c.row, c.x - c.asphalt_x) for c in centers if c.is_dash and c.asphalt_x is not None]
+        if not pairs:
+            return centers
+        pairs.sort()
+        rows, bias = np.array([p[0] for p in pairs]), np.array([p[1] for p in pairs])
+        return [c if c.is_dash else c._replace(x=c.x + float(np.interp(c.row, rows, bias)))
+                for c in centers]
+
+    def _consistent_with_dashes(self, centers: List[_Point], y0: int,
+                                horizon_y: float) -> List[_Point]:
+        """Drop asphalt-middle points that disagree with the line through the dash points.
+
+        Where no row saw both a dash and a clean asphalt middle, the gap rows cannot be
+        aligned, and a one-edge asphalt estimate can sit well off the center line.
+        """
+        cfg = self.config
+        dashes = [c for c in centers if c.is_dash]
+        if len(dashes) < 2 or max(c.row for c in dashes) - min(c.row for c in dashes) < 3:
+            return centers
+        slope, intercept = _fit_line([c.row for c in dashes], [c.x for c in dashes],
+                                     [1.0] * len(dashes))
+        kept = []
+        for c in centers:
+            depth = max((y0 + c.row) - horizon_y, 1.0)
+            margin = max(cfg.dash_min_margin_px, cfg.gap_tolerance_fraction * self._width_slope * depth)
+            if c.is_dash or abs(c.x - (slope * c.row + intercept)) <= margin:
+                kept.append(c)
+        return kept
+
+    # ----------------------------------------------------------- dash chain
+    def _dash_seed(self, masks: _Masks, horizon_y: float, max_seeds: int = 8) -> Optional[float]:
+        """x of the lowest dash of the longest dash chain starting in the lower ROI, if any.
+
+        Chains of at least 3 dashes count; on a tie the one nearest the image center wins.
+        """
+        cfg = self.config
+        rh, w = masks.road.shape
+        ids = np.flatnonzero(masks.accepted)
+        if len(ids) < 3:
+            return None
+        cands = masks.centroids[ids].astype(float)
+        axes, elongated = masks.axes[ids], masks.elongation[ids] >= cfg.chain_axis_min_elongation
+        order = [k for k in np.argsort(-cands[:, 1]) if cands[k, 1] >= 0.4 * rh][:max_seeds]
+        best, best_key = None, None
+        for k in order:
+            direction = np.array([0.0, -1.0])
+            if elongated[k]:  # along the dash, pointing away from the car
+                direction = axes[k] if axes[k][1] <= 0 else -axes[k]
+            free = cands[:, 1] < cands[k, 1] + 4.0
+            free[k] = False
+            chain = self._hop(cands, axes, elongated, free, cands[k], direction, masks.roi_top, horizon_y)
+            key = (len(chain), -abs(cands[k, 0] - w / 2.0))
+            if len(chain) >= 2 and (best_key is None or key > best_key):
+                best, best_key = float(cands[k, 0]), key
+        return best
+
+    def _follow_dashes(self, masks: _Masks, centers: List[_Point], used: set,
+                       horizon_y: float) -> List[Tuple[float, float]]:
+        """Continue the trace past the last scanline point by hopping from dash to dash.
+
+        The first hop may go along the trace, or along the last dash's own axis (both
+        ways): where the road turns to run sideways, the last dash already lies sideways
+        while the trace below it still points up. The longest chain wins.
+        """
+        cfg = self.config
+        ids = [i for i in np.flatnonzero(masks.accepted) if int(i) not in used]
+        if not ids or not centers:
+            return []
+        cands = masks.centroids[ids].astype(float)
+        axes, elongated = masks.axes[ids], masks.elongation[ids] >= cfg.chain_axis_min_elongation
+        tail = centers[-min(len(centers), 5):]
+        pos = np.array([tail[-1].x, tail[-1].row])
+        trace = pos - np.array([tail[0].x, tail[0].row])
+        norm = np.linalg.norm(trace)
+        starts = [trace / norm if norm > 1e-6 else np.array([0.0, -1.0])]
+        rh, w = masks.labels.shape
+        last = int(masks.labels[min(max(int(round(pos[1])), 0), rh - 1),
+                                min(max(int(round(pos[0])), 0), w - 1)])
+        if last and masks.elongation[last] >= cfg.chain_axis_min_elongation:
+            axis = masks.axes[last] if masks.axes[last] @ starts[0] >= 0 else -masks.axes[last]
+            starts.append(axis)
+            if axis @ starts[0] < 0.25:  # dash across the trace: the road may turn either way
+                starts.append(-axis)
+        # Skip dashes the scanlines already passed (below the start point). Dashes on about
+        # the same row stay: those are the next dashes of a road running sideways.
+        free = cands[:, 1] < pos[1] + 4.0
+        chains = [[] if d[1] > 0.5 else  # pointing back toward the car
+                  self._hop(cands, axes, elongated, free.copy(), pos, d, masks.roi_top, horizon_y)
+                  for d in starts]
+        if len(chains) == 3 and len(chains[1]) >= 2 and len(chains[2]) >= 2:
+            chains = chains[:1]  # dashes both ways across the trace: a junction, don't turn
+        return max(chains, key=self._chain_score)
+
+    def _chain_score(self, chain: List[Tuple[float, float]]) -> float:
+        """Longer chains win; with a line from last frame, one that stays near it wins.
+
+        Keeps the far end from flipping between two equally plausible continuations.
+        """
+        if not chain:
+            return 0.0
+        score = float(len(chain))
+        if self._draw_state is not None:
+            pts = np.asarray(chain)
+            d = np.hypot(pts[:, None, 0] - self._draw_state[None, :, 0],
+                         pts[:, None, 1] - self._draw_state[None, :, 1]).min(axis=1)
+            score -= float(np.mean(d)) / (0.05 * self.config.process_width)  # 1 dash per 5 % width
+        return score
+
+    def _hop(self, cands: np.ndarray, axes: np.ndarray, elongated: np.ndarray, free: np.ndarray,
+             pos: np.ndarray, direction: np.ndarray, roi_top: int,
+             horizon_y: float) -> List[Tuple[float, float]]:
+        """Greedy dash-to-dash walk from ``pos`` heading roughly along ``direction``."""
+        cfg = self.config
+        cos_axis = np.cos(np.radians(cfg.chain_axis_tolerance_deg))
+        cos_total = np.cos(np.radians(cfg.chain_max_total_turn_deg))
+        initial = direction
+        chain: List[Tuple[float, float]] = []
+        while len(chain) < cfg.chain_max_dashes and free.any():
+            depth = max((roi_top + pos[1]) - horizon_y, 1.0)
+            max_gap = max(cfg.chain_min_gap_px, cfg.chain_gap_factor * self._width_slope * depth)
+            vec = cands - pos
+            dist = np.hypot(vec[:, 0], vec[:, 1])
+            with np.errstate(invalid="ignore", divide="ignore"):
+                cos = (vec @ direction) / dist
+                along = np.abs(np.einsum("ij,ij->i", vec, axes)) / dist  # step vs. dash axis
+                total = (vec @ initial) / dist
+            ok = (free & (dist >= 1.0) & (dist <= max_gap) & (cos >= self._cos_max_turn)
+                  & (total >= cos_total)
+                  & (vec[:, 1] <= 0.25 * dist)  # never head back toward the car
+                  & (~elongated | (along >= cos_axis)))
+            if not ok.any():
+                break
+            score = np.where(ok, dist / max_gap + 2.0 * (1.0 - cos), np.inf)
+            k = int(np.argmin(score))
+            step = vec[k] / dist[k]
+            if elongated[k]:  # the dash itself shows the road direction: lean on it
+                axis = axes[k] if axes[k] @ step >= 0 else -axes[k]
+                step = 0.5 * step + 0.5 * axis
+            direction = 0.4 * direction + 0.6 * step
+            direction /= np.linalg.norm(direction)
+            pos = cands[k]
+            free[k] = False
+            chain.append((float(pos[0]), float(pos[1])))
+        return chain
+
+    # ----------------------------------------------------------- drawing
+    def _fit_path(self, path: np.ndarray, weights: np.ndarray, bendy: bool) -> np.ndarray:
+        """Smooth curve through ordered points (near -> far), resampled evenly along its length."""
+        n_out = self.config.draw_n_points
+        seg = np.hypot(*np.diff(path, axis=0).T)
+        s = np.concatenate(([0.0], np.cumsum(seg)))
+        if s[-1] < 1e-6:
+            return np.repeat(path[:1], n_out, axis=0)
+        deg = 3 if bendy and len(path) >= 6 else (2 if len(path) >= 4 else 1)
+        px = np.polyfit(s, path[:, 0], deg, w=weights)
+        py = np.polyfit(s, path[:, 1], deg, w=weights)
+        t = np.linspace(0.0, s[-1], 4 * n_out)
+        dense = np.column_stack([np.polyval(px, t), np.polyval(py, t)])
+        # Resample evenly by the fitted curve's own length, so point k always means
+        # "k/n of the way along the line" from frame to frame.
+        ds = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(dense, axis=0).T))))
+        target = np.linspace(0.0, ds[-1], n_out)
+        return np.column_stack([np.interp(target, ds, dense[:, 0]), np.interp(target, ds, dense[:, 1])])
+
+    def _extend_to_bottom(self, curve: np.ndarray, rh: int) -> np.ndarray:
+        """Let the drawn line start at the bottom of the ROI (straight along its near end).
+
+        Which scanline is the first one measured changes with the dash/gap pattern; a
+        line that always starts on the same row does not hop at the car's end. Only short
+        gaps are bridged (draw_extend_fraction of the ROI height). Display only.
+        """
+        gap = (rh - 1) - curve[0, 1]
+        if gap <= 0.5 or gap > self.config.draw_extend_fraction * rh or len(curve) < 2:
+            return curve
+        tangent = curve[0] - curve[min(3, len(curve) - 1)]  # pointing toward the car
+        if tangent[1] <= 1e-6:
+            return curve
+        bottom = curve[0] + tangent * (gap / tangent[1])
+        start = np.vstack([bottom, curve])
+        # Resample so the points stay evenly spaced along the (now longer) line.
+        cum = self._length(start)
+        s = np.linspace(0.0, cum[-1], len(curve))
+        return np.column_stack([np.interp(s, cum, start[:, 0]), np.interp(s, cum, start[:, 1])])
+
     def _lost(self, roi_top_px: int) -> DetectionResult:
         self._lost_frames += 1
         if self._lost_frames > self.config.draw_reset_after_lost:
@@ -217,29 +660,55 @@ class CVLaneDetector(LaneDetector):
         # found=False and zero offsets as before: the held points are for drawing only.
         return DetectionResult(found=False, center_points=held, roi_top=roi_top_px)
 
+    @staticmethod
+    def _length(line: np.ndarray) -> np.ndarray:
+        """Cumulative arc length along a polyline."""
+        return np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(line, axis=0).T))))
 
-    def _smooth_drawn_line(self, state: np.ndarray, width: int) -> np.ndarray:
-        """EMA of the drawn curve (coefficients + row range) so the yellow line glides.
+    @classmethod
+    def _at(cls, line: np.ndarray, s: np.ndarray) -> np.ndarray:
+        """Points at arc lengths ``s`` from the line's start; past its end, keep going straight."""
+        cum = cls._length(line)
+        pts = np.column_stack([np.interp(s, cum, line[:, 0]), np.interp(s, cum, line[:, 1])])
+        beyond = s > cum[-1]
+        if beyond.any() and len(line) >= 2:
+            tangent = line[-1] - line[-2]
+            norm = np.linalg.norm(tangent)
+            if norm > 1e-9:
+                pts[beyond] = line[-1] + np.outer(s[beyond] - cum[-1], tangent / norm)
+        return pts
 
-        Display only: the steering offsets never go through here.
+    def _smooth_drawn_line(self, curve: np.ndarray, width: int) -> np.ndarray:
+        """EMA of the curve so the yellow line glides. Display only (steering is not smoothed).
+
+        Old and new lines are compared at the same arc length from the car, and the length
+        is smoothed on its own: when the far end grows or shrinks (one dash more or less),
+        the rest of the line stays where it is instead of sliding along.
         """
         cfg = self.config
         self._lost_frames = 0
         if self._draw_state is None:
-            self._draw_state = state
+            self._draw_state = curve
             return self._draw_state
-        rows = np.linspace(self._draw_state[3], self._draw_state[4], 8)
-        shift = np.abs(np.polyval(state[:3], rows) - np.polyval(self._draw_state[:3], rows)).mean()
-        alpha = cfg.draw_smoothing_alpha
+        old = self._draw_state
+        len_new, len_old = self._length(curve)[-1], self._length(old)[-1]
+        common = np.linspace(0.0, min(len_new, len_old), len(curve))
+        shift = float(np.hypot(*(self._at(curve, common) - self._at(old, common)).T).mean())
+        lo, hi = cfg.draw_fast_from_fraction * width, cfg.draw_fast_full_fraction * width
+        speed = float(np.clip((shift - lo) / max(hi - lo, 1e-6), 0.0, 1.0))
+        alpha = cfg.draw_smoothing_alpha + (cfg.draw_fast_alpha - cfg.draw_smoothing_alpha) * speed
         if shift > cfg.draw_outlier_fraction * width:
             self._jump_frames += 1
             if self._jump_frames == 1:  # a single-frame jump: barely move
-                alpha *= cfg.draw_outlier_damping
+                alpha = cfg.draw_smoothing_alpha * cfg.draw_outlier_damping
         else:
             self._jump_frames = 0
-        self._draw_state = alpha * state + (1 - alpha) * self._draw_state
+        length = alpha * len_new + (1 - alpha) * len_old
+        s = np.linspace(0.0, length, cfg.draw_n_points)
+        self._draw_state = alpha * self._at(curve, s) + (1 - alpha) * self._at(old, s)
         return self._draw_state
 
+    # ----------------------------------------------------------------- helpers
     @staticmethod
     def _runs(row: np.ndarray) -> List[Tuple[int, int]]:
         """Return [start, end) index pairs of consecutive non-zero pixels."""
@@ -249,9 +718,22 @@ class CVLaneDetector(LaneDetector):
         ends = np.flatnonzero(edges == -1)
         return list(zip(starts.tolist(), ends.tolist()))
 
-    def _center_on_row(self, row: np.ndarray, ref_x: float,
-                       depth: float) -> Optional[Tuple[float, float]]:
-        """Lane center on one scanline as ``(x, weight)``, or ``None`` if no road.
+    @staticmethod
+    def _runs_per_row(rows: np.ndarray) -> List[List[Tuple[int, int]]]:
+        """``_runs`` of every row of a 2D array, in one vectorised pass."""
+        on = (rows > 0).astype(np.int8)
+        pad = np.zeros((on.shape[0], 1), np.int8)
+        edges = np.diff(np.hstack([pad, on, pad]), axis=1)
+        row_s, starts = np.nonzero(edges == 1)
+        _, ends = np.nonzero(edges == -1)  # row-major order: starts and ends pair up
+        out: List[List[Tuple[int, int]]] = [[] for _ in range(on.shape[0])]
+        for r, a, b in zip(row_s.tolist(), starts.tolist(), ends.tolist()):
+            out[r].append((a, b))
+        return out
+
+    def _center_on_row(self, row: np.ndarray, ref_x: float, depth: float,
+                       runs: Optional[List[Tuple[int, int]]] = None) -> Optional[Tuple[float, float]]:
+        """Asphalt-run middle on one scanline as ``(x, weight)``, or ``None`` if no road.
 
         Follows the road run closest to ``ref_x`` (the center found one row
         below), so side roads and other mat areas are ignored.
@@ -260,7 +742,8 @@ class CVLaneDetector(LaneDetector):
         """
         cfg = self.config
         w = row.shape[0]
-        runs = [r for r in self._runs(row) if (r[1] - r[0]) >= cfg.min_run_fraction * w]
+        runs = [r for r in (self._runs(row) if runs is None else runs)
+                if (r[1] - r[0]) >= cfg.min_run_fraction * w]
         if not runs:
             return None
 

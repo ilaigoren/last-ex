@@ -15,10 +15,10 @@ Camera → lane detection → steering & speed → car, with no human in the loo
 
 | | |
 |---|---|
-| ⚡ **Real-time** | ~1.0 ms per frame in simulation, ~2.8 ms per 1080p frame on real FPV video, against a 40 ms budget at 25 fps |
+| ⚡ **Real-time** | ~3–7 ms per frame in simulation, ~8 ms per 1080p frame on real FPV video, against a 40 ms budget at 25 fps |
 | 🪶 **Lean (KISS)** | Only 3 packages: `opencv-python`, `numpy`, `pytest`. CPU only, no GPU, no training data |
 | 🧩 **Clean OOP** | 4 abstract interfaces (`VideoSource`, `LaneDetector`, `Controller`, `CarActuator`) with dependency injection: one loop drives a video, the simulator or the real car |
-| ✅ **Verified** | 62 automated unit and integration tests, and 8/8 benchmark scenarios passing with 0 off-track events |
+| ✅ **Verified** | 73 automated unit and integration tests, and 10/10 benchmark scenarios passing with 0 off-track events |
 
 **The task:** drive the most clean laps in 1 minute on a play-mat track. The passing bar is 1 full lap in under 60 s without leaving the track.
 
@@ -39,12 +39,12 @@ Each run writes to `outputs/<name>/`: `original.mp4`, `overlay.mp4` and `log.csv
 |---|---|---|
 | `simulate` | `python main.py simulate --track oval --noise 1 --display` | Races the simulated car for 60 s and prints laps, lap times and off-track events. `--noise 1` adds camera noise and glare. |
 | `video-overlay` | `python main.py video-overlay --input videos/<file>.mp4` | Runs the full pipeline on a recorded FPV video and writes the overlay video and `log.csv`. Nothing moves. |
-| `benchmark` | `python main.py benchmark` | Races 8 scenarios (tracks × noise) and writes a metrics table to `outputs/benchmark/`. |
+| `benchmark` | `python main.py benchmark` | Races 10 scenarios (tracks × noise) and writes a metrics table to `outputs/benchmark/`. |
 | `tune` | `python main.py tune --trials 20` | Random search over the PID gains in the simulator, checked on held-out tracks. Saves `outputs/tuned_pid.json` (use it with `--pid`). |
 | `calibrate` | `python main.py calibrate --input videos/<file>.mp4` | HSV and ROI sliders, with the road mask next to the overlay. **S** saves `outputs/calibrated_vision.json` (use it with `--vision-config`). Also works on the live stream with `--url`. |
 | `live` | `python main.py live --max-throttle 0x8A` | Drives the **real car** over WiFi. See the [race-day checklist](#-race-day-checklist-live-mode). |
 
-Tracks: `oval`, `stadium`, `bean`, `random:<seed>`, or your own `track.json`.
+Tracks: `oval`, `stadium`, `bean`, `playmat`, `random:<seed>`, or your own `track.json`. `playmat` copies the real assignment mat: an outer loop plus an inner S made of a 180° **left** hairpin and a 180° **right** hairpin (22 cm radius), a right/left chicane, and red/white kerbs on the sharp curves. It is the only preset with sharp right turns.
 
 ## 🧠 Architecture
 
@@ -64,7 +64,7 @@ Every box is an abstract interface in [`src/interfaces/`](src/interfaces/), inje
 **Commands.** `Wheel` runs 0–100 %: 0 = full left, **50 = straight**, 100 = full right. `Speed` runs 0–100 % and never reverses.
 
 **Overlay vs. log.** The overlay is smoothed so people can read it:
-- The yellow center line uses an EMA on its curve coefficients.
+- The yellow center line uses an adaptive EMA: steady when the line barely moves, quick to follow a real turn.
 - The green steering arrow uses an EMA of the wheel.
 - The HUD shows a 5-frame average.
 
@@ -75,8 +75,10 @@ Every box is an abstract interface in [`src/interfaces/`](src/interfaces/), inje
 
 * **Vision** ([cv_lane_detector.py](src/vision/cv_lane_detector.py)):
   - Masks the dark navy asphalt in the lower ~45 % of the frame, with HSV ranges measured on the real videos. White dashes and glare between asphalt count as road.
-  - Walks 12 scanlines bottom-up and takes the middle of the road on each. If only one road edge is visible, the other is estimated from perspective.
-  - A straight-line fit gives the near and look-ahead offsets in [−1, 1] for steering. A curve fit is used only for the drawn line.
+  - Finds the **white dashes of the center line**: unsaturated blobs ~2.3× brighter than the frame's own asphalt, with asphalt on both sides, and sized like a dash at their depth (edge lines, glare and mat texture are rejected).
+  - Walks 28 scanlines bottom-up. Where a dash crosses a scanline the center is the dash centroid. In the gaps between dashes it uses the middle of the road, shifted onto the dash line. If only one road edge is visible, the other is estimated from perspective.
+  - Where the scanlines stop (sharp bend, a road running sideways across the image), it hops from dash to dash in 2D.
+  - A straight-line fit gives the near and look-ahead offsets in [−1, 1] for steering. The drawn line is a smooth curve along the arc length through all points, so it can bend sideways.
 * **Control** ([pid_controller.py](src/control/pid_controller.py)):
   - PID on a blend of the near and far offsets, with a limit on how fast the steering can change.
   - Slows down in curves, crawls when the lane is lost, and stops if it stays lost.
@@ -92,24 +94,28 @@ Every box is an abstract interface in [`src/interfaces/`](src/interfaces/), inje
 
 | Scenario | Laps (clean) | Best lap | Off-track | Mean \|lateral error\| | Latency mean / p95 |
 |---|---|---|---|---|---|
-| oval | 9 (9) | 6.6 s | 0 | 0.4 cm | 1.2 / 1.7 ms |
-| stadium | 8 (8) | 7.1 s | 0 | 0.5 cm | 0.9 / 1.1 ms |
-| bean | 7 (7) | 7.7 s | 0 | 0.4 cm | 0.9 / 1.1 ms |
-| random:1 | 7 (7) | 7.8 s | 0 | 0.3 cm | 0.9 / 1.1 ms |
-| random:2 | 9 (9) | 6.6 s | 0 | 0.4 cm | 0.9 / 1.1 ms |
-| random:3 | 8 (8) | 7.1 s | 0 | 0.3 cm | 0.9 / 1.1 ms |
-| oval + noise/glare | 9 (9) | 6.6 s | 0 | 0.4 cm | 0.9 / 1.0 ms |
-| random:4 + noise/glare | 7 (7) | 7.5 s | 0 | 0.4 cm | 0.9 / 1.2 ms |
+| oval | 9 (9) | 6.6 s | 0 | 0.3 cm | 2.5 / 3.3 ms |
+| stadium | 8 (8) | 7.2 s | 0 | 0.4 cm | 2.5 / 3.3 ms |
+| bean | 7 (7) | 7.7 s | 0 | 0.3 cm | 2.8 / 3.6 ms |
+| **playmat** (left + right hairpins) | 4 (4) | 12.0 s | 0 | 0.8 cm | 2.8 / 3.6 ms |
+| random:1 | 7 (7) | 7.8 s | 0 | 0.2 cm | 2.8 / 3.6 ms |
+| random:2 | 8 (8) | 6.6 s | 0 | 0.4 cm | 2.7 / 3.6 ms |
+| random:3 | 8 (8) | 7.1 s | 0 | 0.3 cm | 2.6 / 3.6 ms |
+| oval + noise/glare | 9 (9) | 6.6 s | 0 | 0.3 cm | 2.8 / 4.0 ms |
+| random:4 + noise/glare | 7 (7) | 7.4 s | 0 | 0.2 cm | 2.7 / 3.9 ms |
+| **playmat + noise/glare** | 4 (4) | 12.0 s | 0 | 0.8 cm | 2.8 / 4.2 ms |
 
-**8/8 pass**, with 7–9 clean laps per minute and zero off-track events.
+**10/10 pass**, with zero off-track events. The left-turning loops get 7–9 clean laps per minute. `playmat` gets 4: its 22 cm hairpins force the car to slow down. On `playmat` the car cuts ~1.1 cm toward the inside on both left and right curves (worst 2.3 cm, limit 5.5 cm), so steering is symmetric.
 
 **Real FPV videos** (`python main.py video-overlay`, 1920×1080):
 
-| Video | Frames | Lane found | Latency mean / p95 |
-|---|---|---|---|
-| `2026110811243200.mp4` → `outputs/video_1` | 893 | 93.3 % | 2.9 / 4.0 ms |
-| `2026110811251900.mp4` → `outputs/video_2` | 712 | 93.1 % | 2.8 / 3.9 ms |
-| `2026110811270800.mp4` → `outputs/video_3` | 736 | 93.5 % | 2.8 / 4.0 ms |
+| Video | Frames | Lane found | On the dashes | Latency mean / p95 |
+|---|---|---|---|---|
+| `2026110811243200.mp4` → `outputs/video_1` | 893 | 98.5 % | 88.0 % | 8.6 / 13.3 ms |
+| `2026110811251900.mp4` → `outputs/video_2` | 712 | 97.9 % | 89.6 % | 7.6 / 12.5 ms |
+| `2026110811270800.mp4` → `outputs/video_3` | 736 | 98.5 % | 77.9 % | 7.9 / 12.3 ms |
+
+`overlay.mp4` is written at the exact source FPS with the same frame count as `log.csv`.
 
 Most "lane lost" frames are ones where the human driver pointed the car at a wall or off the mat. The full report, with tuning results and conclusions, is in [docs/results_summary.md](docs/results_summary.md).
 

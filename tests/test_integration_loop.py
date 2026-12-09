@@ -31,6 +31,32 @@ def test_survives_camera_noise_and_glare():
     assert metrics.off_track_events == 0
 
 
+def test_playmat_left_and_right_turns_are_driven_symmetrically():
+    """One lap of the play-mat layout: clean, and right curves tracked as well as left ones."""
+    track = Track.playmat()
+    sim = FPVSimulator(track)
+    curvature = track.curvature()
+    samples = []
+    step = sim.step
+
+    def recording_step(dt):
+        step(dt)
+        samples.append((curvature[sim._idx], sim.lateral_error))
+
+    sim.step = recording_step
+    AutonomousLoop(SimVideoSource(sim, duration_s=15.0), CVLaneDetector(), PIDController(),
+                   SimActuator(sim)).run()
+    assert sim.stats.laps >= 1 and sim.stats.lap_times_s[0] < 60.0
+    assert sim.stats.off_track_events == 0
+    left = [lat for k, lat in samples if k > 2.0]    # tighter than 50 cm radius
+    right = [lat for k, lat in samples if k < -2.0]
+    assert len(right) > 30 and len(left) > 30  # ~1 lap: 40 right-hairpin samples
+    worst = max(abs(lat) for lat in left + right)
+    assert worst < track.half_width * 0.6  # well inside the road on both sides
+    mean_left, mean_right = sum(left) / len(left), sum(right) / len(right)
+    assert abs(abs(mean_left) - abs(mean_right)) < 0.005  # < 5 mm difference between directions
+
+
 def test_full_pipeline_writes_synchronised_outputs(out_dir):
     sim = FPVSimulator(Track.random(2))
     logger = DataLogger(out_dir, fps=sim.camera.fps)

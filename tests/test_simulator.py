@@ -16,12 +16,43 @@ def drive(sim, cmd, seconds, dt=0.04):
         sim.step(dt)
 
 
-@pytest.mark.parametrize("name", ["oval", "stadium", "bean", "random:5"])
+@pytest.mark.parametrize("name", ["oval", "stadium", "bean", "playmat", "random:5"])
 def test_tracks_are_closed_and_drivable(name):
     track = Track.by_name(name)
     assert 2.0 < track.length < 12.0  # a play-mat sized track
     assert track.min_turn_radius() > 0.15  # the car's own minimum radius is ~0.09 m
     assert np.linalg.norm(track.points[0] - track.points[-1]) < 0.05
+
+
+def test_playmat_has_sharp_turns_in_both_directions():
+    track = Track.by_name("playmat")
+    left, right = track.turn_angles_deg(min_curvature=1 / 0.35)
+    assert left > 360 and right > 200  # four 90 deg lefts + a left hairpin; a right hairpin + chicane
+    assert track.min_turn_radius() == pytest.approx(0.22, abs=0.01)  # the two hairpins
+    assert np.linalg.norm(track.points[0] - track.points[-1]) < 0.01  # closes exactly
+
+
+def test_preset_loops_only_turn_left():
+    """Why playmat exists: the older presets never test right-hand curves."""
+    for name in ("oval", "stadium", "bean"):
+        assert Track.by_name(name).turn_angles_deg(min_curvature=1.0)[1] == 0.0  # no right curve < 1 m radius
+
+
+def test_curvature_sign_flips_when_the_track_is_mirrored():
+    track = Track.playmat()
+    mirrored = Track(track.points * [1, -1])
+    left, right = track.turn_angles_deg()
+    m_left, m_right = mirrored.turn_angles_deg()
+    assert m_left == pytest.approx(right, rel=0.02) and m_right == pytest.approx(left, rel=0.02)
+
+
+def test_kerbs_are_drawn_only_when_enabled():
+    def red_pixels(track):
+        img = track.texture(px_per_m=300)[0].astype(int)
+        return int(((img[..., 2] > 150) & (img[..., 1] < 90) & (img[..., 0] < 90)).sum())
+
+    assert red_pixels(Track.playmat()) > 500
+    assert red_pixels(Track.oval()) == 0  # existing tracks render exactly as before
 
 
 def test_track_json_roundtrip(tmp_path):

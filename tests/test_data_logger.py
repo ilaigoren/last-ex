@@ -62,6 +62,26 @@ def test_written_video_keeps_the_source_fps(out_dir):
     assert abs(cap.get(cv2.CAP_PROP_FPS) - 24.8) < 0.1
 
 
+def test_video_overlay_command_keeps_the_exact_input_fps(road_frame, tmp_path):
+    """main.py video-overlay: overlay.mp4 / original.mp4 play at the input's own fps (no speed-up)."""
+    from main import main
+
+    src = str(tmp_path / "input.mp4")
+    fps = 24.81
+    writer = cv2.VideoWriter(src, cv2.VideoWriter_fourcc(*"mp4v"), fps, (320, 180))
+    for i in range(12):
+        writer.write(cv2.resize(road_frame(0.02 * i), (320, 180)))
+    writer.release()
+    src_fps = cv2.VideoCapture(src).get(cv2.CAP_PROP_FPS)
+
+    out = tmp_path / "out"
+    assert main(["video-overlay", "--input", src, "--out", str(out)]) == 0
+    for name in ("overlay.mp4", "original.mp4"):
+        assert cv2.VideoCapture(str(out / name)).get(cv2.CAP_PROP_FPS) == pytest.approx(src_fps, abs=0.01)
+        assert frame_count(out / name) == 12
+    assert len(read_csv(out / "log.csv")) == 13
+
+
 def test_file_pipeline_is_frame_synchronised(out_dir, road_frame, tmp_path):
     """Video file -> loop -> logger: CSV time must equal frame / fps of the source video."""
     src = str(tmp_path / "input.mp4")

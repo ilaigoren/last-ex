@@ -35,8 +35,8 @@ What *is* learned is a small set of parameters:
 | `lost_frames` | Frames with no lane detected | Vision robustness |
 | `passed` | `laps ≥ 1 and best_lap < 60 s and off_track_events == 0` | The course pass bar |
 
-Default scenarios: `oval`, `stadium`, `bean`, `random:1`, `random:2`, `random:3` (clean camera), plus
-`oval` and `random:4` with camera noise, brightness jitter and glare. Results go to
+Default scenarios: `oval`, `stadium`, `bean`, `playmat`, `random:1`, `random:2`, `random:3` (clean camera), plus
+`oval`, `random:4` and `playmat` with camera noise, brightness jitter and glare. Results go to
 `outputs/benchmark/benchmark.json` and `.csv`.
 
 ## 3. Test strategy
@@ -47,8 +47,8 @@ Run everything with `python -m pytest` (about 1 minute, headless, no car or GPU 
 | Unit: vision | `tests/test_lane_detector.py` | Centered road → offset ≈ 0; the offset sign follows the road; the offset grows with the shift; points are in original-frame pixels; **lost line** (no road, black frame); **glare** on the road; **curves** seen ahead; the drawn center line bends with a curve; it is smoothed over frames (single-frame jumps damped) but the steering offset is not, and the smoothing resets after the lane is lost; vision config JSON save/load; calibration sliders; < 40 ms per 1080p frame |
 | Unit: control | `tests/test_pid_controller.py` | Straight → max speed; steers toward the lane; **±100 % clamping**; speed drops in curves; **never reverses** (even with bad config); rate limit; lost lane → hold, then stop; **no derivative kick when the lane comes back**; integral decays while lost; Wheel % scale (50 = straight, 55 = a bit right); low confidence = lost; closed-loop convergence on a toy plant; reset |
 | Unit: logging | `tests/test_data_logger.py` | **CSV header and format** `time,frame,wheel,speed` (wheel 0–100, 50 = straight); the HUD numbers refresh every 5 frames and show LANE LOST at once, while log.csv keeps the exact per-frame commands; videos and CSV have the same number of frames; the output video keeps the source FPS; file pipeline **time == frame / fps** |
-| Unit: simulator | `tests/test_simulator.py` | Tracks are closed and drivable; JSON round-trip; straight-line physics; + wheel = right turn; zero speed = no motion; **off-track detection** counted once; lap counting; driving backwards does not count laps; render geometry (wall above, navy asphalt below); noise reproducible and bounded |
-| Integration | `tests/test_integration_loop.py` | **Sim → Vision → PID → Actuator → Logger** headless: a clean lap < 60 s, robust to noise and glare, synchronised outputs, the car is always stopped on errors; RC packet protocol matches the starter code; byte mapping (Wheel 0/50/100 % → 0x40/0x80/0xC0), inversion and no reverse; `stop()` twice is safe |
+| Unit: simulator | `tests/test_simulator.py` | Tracks are closed and drivable; `playmat` has sharp **left and right** turns (the older presets only turn left), its curvature flips when mirrored, and only it draws red/white kerbs; JSON round-trip; straight-line physics; + wheel = right turn; zero speed = no motion; **off-track detection** counted once; lap counting; driving backwards does not count laps; render geometry (wall above, navy asphalt below); noise reproducible and bounded |
+| Integration | `tests/test_integration_loop.py` | **Sim → Vision → PID → Actuator → Logger** headless: a clean lap < 60 s, robust to noise and glare, **`playmat` left and right curves tracked symmetrically** (0 off-track, |mean error| within 5 mm), synchronised outputs, the car is always stopped on errors; RC packet protocol matches the starter code; byte mapping (Wheel 0/50/100 % → 0x40/0x80/0xC0), inversion and no reverse; `stop()` twice is safe |
 | System: real data | `python main.py video-overlay` on `videos/*.mp4` | Valid overlay and CSV on real footage, latency within budget (see `results_summary.md`) |
 | Acceptance: race day | `python main.py live` | ≥ 1 clean lap < 60 s with the real car |
 

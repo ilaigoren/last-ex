@@ -39,11 +39,17 @@ def sliders_from_config(cfg: LaneDetectorConfig) -> tuple:
 
 def side_by_side(frame: np.ndarray, detector: CVLaneDetector, renderer: OverlayRenderer,
                  controller: Optional[PIDController] = None, dt: float = 0.04) -> np.ndarray:
-    """Overlay with the command the car would get (left) and the road mask (right)."""
+    """Overlay with the command the car would get (left) and the road mask (right).
+
+    In the mask, the road is grey and the detected center-line dashes are white.
+    """
     detection = detector.detect(frame)
     command = controller.compute_controls(detection, dt) if controller else ControlCommand.stop()
     overlay = renderer.render(frame, detection, command)
     mask, y0 = detector.road_mask(frame)
+    dashes, _ = detector.dash_mask(frame)
+    mask = mask // 2  # road grey, accepted center-line dashes white
+    mask[dashes > 0] = 255
     pw = mask.shape[1]
     full = np.zeros((int(round(frame.shape[0] * pw / frame.shape[1])), pw), np.uint8)
     full[y0:y0 + mask.shape[0]] = mask[: full.shape[0] - y0]

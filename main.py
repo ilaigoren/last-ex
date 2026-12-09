@@ -143,7 +143,7 @@ def build_parser() -> argparse.ArgumentParser:
     v.set_defaults(func=cmd_video_overlay)
 
     s = sub.add_parser("simulate", help="drive the simulated car")
-    s.add_argument("--track", default="oval", help="oval | stadium | bean | random:<seed> | file.json")
+    s.add_argument("--track", default="oval", help="oval | stadium | bean | playmat | random:<seed> | file.json")
     s.add_argument("--duration", type=float, default=60.0, help="race length in seconds")
     s.add_argument("--noise", type=float, default=0.0, help="0 = clean camera, 1 = noise + glare")
     s.add_argument("--seed", type=int, default=0)

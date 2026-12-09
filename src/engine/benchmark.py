@@ -44,9 +44,9 @@ class Scenario:
 
 
 DEFAULT_SCENARIOS = [
-    Scenario("oval"), Scenario("stadium"), Scenario("bean"),
+    Scenario("oval"), Scenario("stadium"), Scenario("bean"), Scenario("playmat"),
     Scenario("random:1"), Scenario("random:2"), Scenario("random:3"),
-    Scenario("oval", noise=1.0), Scenario("random:4", noise=1.0),
+    Scenario("oval", noise=1.0), Scenario("random:4", noise=1.0), Scenario("playmat", noise=1.0),
 ]
 
 

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from src.simulation.fpv_simulator import FPVSimulator
-from src.simulation.track import Track
+from src.simulation.track import ROAD_HSV, SAND_HSV, Track, hsv_to_bgr
 from src.vision.calibrator import config_from_sliders, sliders_from_config
 from src.vision.cv_lane_detector import CVLaneDetector, LaneDetectorConfig
 
@@ -117,10 +117,10 @@ def _bottom_x(result):
 
 
 def test_drawn_line_is_smoothed_but_offset_is_not(road_frame):
-    """A small, real move: the yellow line glides (alpha); the steering offset reacts at once."""
+    """A small, real move: the yellow line glides (steady alpha); the steering offset reacts at once."""
     det = CVLaneDetector()
-    first = det.detect(road_frame(0.0))
-    moved_frame = road_frame(0.1)
+    first = det.detect(road_frame(0.0, 1920, 1080))  # full HD: pixel rounding stays small
+    moved_frame = road_frame(0.02, 1920, 1080)
     smoothed = det.detect(moved_frame)
     fresh = CVLaneDetector().detect(moved_frame)
     assert smoothed.offset == pytest.approx(fresh.offset)  # PID input not smoothed
@@ -128,8 +128,19 @@ def test_drawn_line_is_smoothed_but_offset_is_not(road_frame):
     assert moved == pytest.approx(det.config.draw_smoothing_alpha, abs=0.05)
 
 
+def test_drawn_line_keeps_up_with_a_fast_real_move(road_frame):
+    """A bigger move (a turn) gets a larger EMA weight, so the line does not lag behind."""
+    det = CVLaneDetector()
+    first = det.detect(road_frame(0.0))
+    moved_frame = road_frame(0.2)
+    smoothed = det.detect(moved_frame)
+    fresh = CVLaneDetector().detect(moved_frame)
+    moved = (_bottom_x(smoothed) - _bottom_x(first)) / (_bottom_x(fresh) - _bottom_x(first))
+    assert moved > det.config.draw_smoothing_alpha + 0.2
+
+
 def test_single_frame_jump_of_the_drawn_line_is_damped(road_frame):
-    """One far-off frame barely moves the line; if the jump persists, the line follows it."""
+    """One far-off frame barely moves the line; if the jump persists, the line follows it fast."""
     det = CVLaneDetector()
     cfg = det.config
     first = det.detect(road_frame(-0.3))
@@ -139,7 +150,7 @@ def test_single_frame_jump_of_the_drawn_line_is_damped(road_frame):
     assert step1 == pytest.approx(cfg.draw_smoothing_alpha * cfg.draw_outlier_damping, abs=0.03)
     two = det.detect(road_frame(0.3))
     step2 = (_bottom_x(two) - _bottom_x(one)) / (target - _bottom_x(one))
-    assert step2 == pytest.approx(cfg.draw_smoothing_alpha, abs=0.05)
+    assert step2 == pytest.approx(cfg.draw_fast_alpha, abs=0.05)
 
 
 def test_drawn_line_smoothing_resets_after_lane_lost(road_frame):
@@ -163,3 +174,61 @@ def test_drawn_line_is_held_for_a_few_lost_frames(road_frame):
         assert held.center_points == seen.center_points
     if det.config.draw_hold_frames >= det.config.draw_reset_after_lost:
         assert det.detect(blank).center_points == ()  # then it disappears
+
+
+# ------------------------------------------------------------ dashed center line
+NAVY = hsv_to_bgr(ROAD_HSV)
+SAND = hsv_to_bgr(SAND_HSV)
+DASH = (235, 235, 235)
+
+
+def _blank(width=640, height=360):
+    img = np.full((height, width, 3), SAND, np.uint8)
+    img[: int(height * 0.48)] = (200, 215, 225)  # wall
+    return img
+
+
+def test_line_rides_on_the_dashes_not_the_asphalt_middle():
+    """Dashes off the asphalt middle (e.g. a wider shoulder on one side): the line follows the dashes."""
+    img = _blank()
+    cv2.rectangle(img, (180, 200), (460, 359), NAVY, -1)  # asphalt middle at x = 320
+    dash_x = 360
+    for y in range(205, 360, 30):
+        cv2.rectangle(img, (dash_x - 3, y), (dash_x + 3, y + 14), DASH, -1)
+    result = CVLaneDetector().detect(img)
+    assert result.found
+    xs = np.array([p[0] for p in result.center_points])
+    assert np.abs(xs - dash_x).max() < 8  # on the dashes everywhere, gaps included
+    assert result.offset == pytest.approx((dash_x - 320) / 320, abs=0.03)
+
+
+def test_line_follows_dashes_into_a_road_running_sideways():
+    """The road turns and runs across the image: the line follows the dash row to the side."""
+    img = _blank()
+    cv2.rectangle(img, (260, 280), (380, 359), NAVY, -1)  # road coming toward the car
+    cv2.rectangle(img, (260, 228), (639, 292), NAVY, -1)  # ...turning right, across the image
+    for y in range(290, 360, 30):
+        cv2.rectangle(img, (315, y), (325, y + 18), DASH, -1)
+    dash_row = 260
+    for x in range(330, 630, 50):
+        cv2.rectangle(img, (x, dash_row - 3), (x + 26, dash_row + 3), DASH, -1)
+    result = CVLaneDetector().detect(img)
+    assert result.found
+    pts = np.array(result.center_points)
+    far, near = pts[0], pts[-1]
+    assert near[1] > 330 and abs(near[0] - 320) < 15  # starts on the dashes in front of the car
+    assert far[0] > 520                                 # ...and ends far to the right
+    assert abs(far[1] - dash_row) < 15                   # on the sideways dash row
+    sideways = pts[pts[:, 0] > 420]
+    assert len(sideways) and np.abs(sideways[:, 1] - dash_row).max() < 15
+
+
+def test_dash_mask_ignores_edge_lines_and_glare(road_frame):
+    frame = road_frame(0.0)
+    cv2.ellipse(frame, (300, 300), (60, 25), 0, 0, 360, (250, 250, 250), -1)
+    det = CVLaneDetector()
+    mask, _ = det.dash_mask(frame)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats((mask > 0).astype(np.uint8))
+    for i in range(1, labels.max() + 1):  # every accepted blob is a small center dash
+        assert stats[i, cv2.CC_STAT_WIDTH] <= 12
+        assert abs(stats[i, cv2.CC_STAT_LEFT] + stats[i, cv2.CC_STAT_WIDTH] / 2 - 160) < 10

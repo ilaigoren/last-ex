@@ -25,8 +25,8 @@ plus simple car physics. That fits in about 200 lines of NumPy/OpenCV.
   perspective with no 3D engine, at ~10 ms per 640×360 frame.
 * **Race bookkeeping:** progress along the center line (laps cannot be faked by driving backwards),
   lap times, clean laps, and off-track events/time.
-* **Tracks:** `oval`, `stadium`, `bean`, `random:<seed>` (smooth random loops whose tightest curve is
-  still drivable), or any JSON polyline.
+* **Tracks:** `oval`, `stadium`, `bean`, `playmat` (the real mat's layout, with left and right 22 cm hairpins
+  and red/white kerbs), `random:<seed>` (smooth random loops whose tightest curve is still drivable), or any JSON polyline.
 * **Robustness options:** sensor noise, brightness jitter and glare blobs (`--noise 1`).
 
 ## 3. Calibration to the real course videos
@@ -39,7 +39,7 @@ All numbers below were measured programmatically on `videos/*.mp4` (OpenCV scrip
 | Frame rate | 24.8–25.0 fps | 25 fps |
 | Road colour (HSV, OpenCV scale) | H 104–123, S 40–140, V 33–105 (5th–95th percentile) | Road drawn at HSV (113, 80, 58) with fabric-like speckle; detector range H 95–135, S 25–190, V 10–120 |
 | Markings | White (S < 60, V > 170): dashed center line + edge lines | White dashed center line (3 cm dashes) and edge lines |
-| Surroundings | Sand-yellow and green mat areas, red/white kerbs, wooden floor, cream walls | Sand background with green blobs, wood-coloured floor beyond the mat, cream wall |
+| Surroundings | Sand-yellow and green mat areas, red/white kerbs, wooden floor, cream walls | Sand background with green blobs, wood-coloured floor beyond the mat, cream wall; red/white kerbs on `playmat`'s sharp curves |
 | Where the road starts | Asphalt appears ~53 % down the frame and covers > 70 % of the bottom rows | Horizon at 48 %, detector ROI from 55 % down |
 | Road width vs. camera height | Width at depth *d* px below the horizon ≈ 2.2·*d*, so road width / camera height ≈ 2.2 | Road 11 cm, camera 5 cm (the 1:64 car in `assets/fpv_car_toy.jpg`) |
 | Lens | Wide-angle (strong perspective, slight fisheye) | 110° horizontal FOV pinhole (no fisheye distortion) |
