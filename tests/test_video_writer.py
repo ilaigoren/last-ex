@@ -88,9 +88,15 @@ def test_data_logger_writes_small_synced_h264_videos(tmp_path):
 
 
 # ------------------------------------------------------------------ the committed outputs
+# Only the result folders that belong to the repository. Local runs (outputs/live from the real
+# car, outputs/test_sim, ...) are not checked: a live recording follows the WiFi stream's real,
+# uneven frame timing, so it can never match a fixed container frame rate exactly.
+COMMITTED_OUTPUTS = ("video_1", "video_2", "video_3", "video_4", "sim_playmat", "sim_bean")
+
+
 def _output_dirs():
-    return sorted(d for d in OUTPUTS.iterdir() if (d / "overlay.mp4").exists() and (d / "log.csv").exists()) \
-        if OUTPUTS.exists() else []
+    folders = (OUTPUTS / name for name in COMMITTED_OUTPUTS)
+    return [d for d in folders if (d / "overlay.mp4").exists() and (d / "log.csv").exists()]
 
 
 @pytest.mark.parametrize("folder", _output_dirs(), ids=lambda d: d.name)

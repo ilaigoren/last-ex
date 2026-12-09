@@ -46,7 +46,7 @@ Every run writes `original.mp4`, `overlay.mp4` and `log.csv` (`time,frame,wheel,
 | `benchmark` | `python main.py benchmark` | Races 10 scenarios (tracks × noise) and writes the metrics to `outputs/benchmark/`. |
 | `tune` | `python main.py tune --trials 20` | Random search over the PID gains in the simulator, checked on held-out tracks. Saves `outputs/tuned_pid.json` (use with `--pid`). |
 | `calibrate` | `python main.py calibrate --input videos/white_track.mp4` | HSV + ROI sliders beside the road mask. **S** saves `outputs/calibrated_vision.json` with its `track_theme` (use with `--vision-config`). Without `--input` it uses the live stream. |
-| `live` | `python main.py live --min-throttle 0x90 --max-throttle 0xA8 --track-theme light` | Drives the **real car** over WiFi: see [Live classroom demo](#-live-classroom-demo). |
+| `live` | `python main.py live --track-theme light` (first: `live --test-hardware`) | Drives the **real car** over WiFi: see [Live classroom demo](#-live-classroom-demo). |
 
 **Tracks** (`simulate`, `benchmark --tracks`): `oval`, `stadium`, `bean`, `playmat`, `random:<seed>`, or a `track.json`. `playmat` copies the real mat. It has an outer loop, a right/left chicane, an inner S of a 180° **left** and a 180° **right** hairpin (22 cm radius), and red/white kerbs. It is the only preset with sharp right turns.
 
@@ -63,14 +63,28 @@ Every run writes `original.mp4`, `overlay.mp4` and `log.csv` (`time,frame,wheel,
    ```bash
    python main.py live --dry-run --track-theme light
    ```
-3. **Lift the wheels off the ground** and check that the wheels spin forward:
+3. **Lift the wheels off the ground** and run the 5-second hardware self-test (no video needed):
    ```bash
-   python main.py live --min-throttle 0x90 --max-throttle 0xA8 --track-theme light
+   python main.py live --test-hardware
    ```
-   Speed 0 % always sends `0x80` (stop). Any Speed > 0 % is mapped linearly into `[--min-throttle, --max-throttle]`, so a slowed-down curve still overcomes the motor's stiction instead of stalling on the mat. The defaults are `--min-throttle 0x90` and `--max-throttle 0xA8`; the starter code's "gentle forward" `0x8A` barely moves the car. Both are hex bytes from `0x80` (stop) to `0xFF`, with min ≤ max. Other values are refused, because bytes below `0x80` mean reverse (a plain `90` is decimal = `0x5A`).
-4. If the wheels steer the wrong way, add `--invert-steering`.
-5. In new lighting or on a different mat, run `python main.py calibrate --track-theme light`, then add `--vision-config outputs/calibrated_vision.json`.
-6. Put the car on the track. If it stalls in curves, raise `--min-throttle` (e.g. `0x94`); if it is too fast on straights, lower `--max-throttle` (e.g. `0xA0`).
+   It prints each step with its exact bytes: center → FULL LEFT (`0x40`) → center → FULL RIGHT (`0xC0`) → half left / half right → gentle forward at `--min-throttle` → stop + center. Check that:
+   - LEFT really points the wheels left. If not, add `--invert-steering` (to every later command too).
+   - Full lock is a strong turn. If not, widen it with `--steer-left-byte 0x20 --steer-right-byte 0xE0`.
+   - "center" is straight. If not, trim with `--steer-center-byte` (e.g. `0x7C` or `0x84`).
+   - The drive wheels turn forward at the gentle step. If not, raise `--min-throttle`.
+4. In new lighting or on a different mat, run `python main.py calibrate --track-theme light`, then add `--vision-config outputs/calibrated_vision.json`.
+5. Put the car **on the mat, pointing along the lane**, and drive:
+   ```bash
+   python main.py live --track-theme light
+   ```
+   The HUD shows the stream's real fps, how old each frame is, any delay building up in the stream buffer (`Buffer +… ms`), and the exact steering/throttle bytes. Each run also writes `outputs/live/diagnostics.csv` with one row per frame: lane found, offsets, bytes and frame freshness.
+
+**Real-car settings.** `live` deliberately differs from the simulator, which itself is unchanged:
+- **Controller.** A slower, delay-tolerant preset (`live_pid_config` in [pid_controller.py](src/control/pid_controller.py)), because the first real run showed about 0.7 s between a steering command and its effect in the video. It has a softer P term, an I term to cancel the car's pull, a median-of-3 glitch filter, and braking as soon as the car drifts. In curves it uses **pulse throttle**: it drives 0.2 s, coasts 0.25 s, and looks again. When the lane is lost it holds the steering and **stops** within 0.15 s instead of creeping off the track, and it only drives again after 3 frames in a row see the lane. `--pid file.json` overrides single keys.
+- **Camera.** The real car's horizon (55.5 %) and ROI (60 %) differ from the course videos; a `--vision-config` replaces them.
+- **Throttle.** Speed 0 % always sends `0x80` (stop). Any Speed > 0 % maps linearly into `[--min-throttle, --max-throttle]` (defaults `0x90`..`0xA8`), so slow curve speeds still overcome motor stiction. Both bytes must be between `0x80` and `0xFF`, with min ≤ max; bytes below `0x80` mean reverse and are refused. If the car stalls, raise `--min-throttle` (e.g. `0x94`); if it's too fast, lower `--max-throttle`.
+- **Stream.** The RTSP stream is opened with low-latency FFmpeg options (`fflags nobuffer`, `low_delay`, small probe). `--rtsp-transport udp|tcp` forces a transport; the default `auto` lets FFmpeg try UDP first, then TCP.
+- **Check any controller against real-car delay** in the simulator: `python -m src.engine.real_car_check`.
 
 **Emergency stop:** press **Q** in the video window, or **Ctrl+C** (also with `--headless`).
 - **On exit:** the car always gets stop + center (10 packets over 0.5 s), even after an error or a failed start-up.
@@ -79,7 +93,7 @@ Every run writes `original.mp4`, `overlay.mp4` and `log.csv` (`time,frame,wheel,
 
 The UDP protocol is the course starter code's ([actuators.py](src/actuators/actuators.py)):
 - A 16-byte packet: steering in byte 9, throttle in byte 10, XOR checksum in byte 14.
-- A 20 Hz heartbeat. Wheel 0 / 50 / 100 % maps to steering byte 0x40 / 0x80 / 0xC0.
+- A 20 Hz heartbeat. Wheel 0 / 50 / 100 % maps to steering byte 0x40 / 0x80 / 0xC0 (`--steer-left-byte` / `--steer-center-byte` / `--steer-right-byte`). Stop + center uses the trimmed center.
 
 ## 📊 Results
 

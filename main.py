@@ -15,38 +15,52 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from dataclasses import asdict, fields
+from dataclasses import asdict, fields, replace
 from functools import partial
 from pathlib import Path
 
 from src.actuators.actuators import (DEFAULT_MAX_THROTTLE, DEFAULT_MIN_THROTTLE, MockActuator, RCActuator,
                                      RCConfig, SimActuator)
-from src.control.pid_controller import PIDConfig, PIDController
+from src.actuators.hardware_test import run_hardware_test
+from src.control.pid_controller import PIDConfig, PIDController, live_pid_config
 from src.engine.autonomous_loop import AutonomousLoop, LoopStats
 from src.engine.benchmark import (DEFAULT_SCENARIOS, TABLE_HEADER, Scenario, format_row,
                                   make_simulator, run_benchmark, tune)
 from src.io.data_logger import DataLogger
 from src.io.overlay_renderer import OverlayRenderer
-from src.io.video_sources import DEFAULT_RTSP_URL, FileVideoSource, LiveStreamVideoSource, SimVideoSource
+from src.io.video_sources import (DEFAULT_RTSP_URL, RTSP_TRANSPORTS, FileVideoSource, LiveStreamVideoSource,
+                                  SimVideoSource)
 from src.vision.calibrator import VisionCalibrator
 from src.vision.cv_lane_detector import THEMES, CVLaneDetector, LaneDetectorConfig
 
 
-def load_pid(path: str | None) -> PIDConfig:
-    """PID settings from a JSON file (e.g. the output of ``tune``), else defaults."""
+def load_pid(path: str | None, base: PIDConfig | None = None) -> PIDConfig:
+    """PID settings from a JSON file (e.g. the output of ``tune``), else ``base`` (defaults).
+
+    Keys the file does not set keep their value from ``base``.
+    """
+    base = base or PIDConfig()
     if not path:
-        return PIDConfig()
+        return base
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     known = {f.name for f in fields(PIDConfig)}
-    return PIDConfig(**{k: v for k, v in data.items() if k in known})
+    return replace(base, **{k: v for k, v in data.items() if k in known})
 
 
-def load_vision(args: argparse.Namespace) -> LaneDetectorConfig:
-    """Detector settings: ``--vision-config`` (if any), with ``--track-theme`` on top.
+# The real car's camera geometry, measured on its live stream (outputs/live, 1280x720): the
+# straight's edge lines meet at ~55.5 % of the height (the course videos: 48 %) and the far edge
+# of the mat sits at ~60 %; a ROI from 55 % (the default) took in shoes, chair legs and the
+# base of the wall, dark blobs on a light floor that the light theme can take for dashes.
+# Used by ``live`` unless a --vision-config (from ``calibrate`` on the live stream) is given.
+LIVE_CAMERA = {"horizon": 0.555, "roi_top": 0.60}
+
+
+def load_vision(args: argparse.Namespace, base: LaneDetectorConfig | None = None) -> LaneDetectorConfig:
+    """Detector settings: ``--vision-config`` (if any, else ``base``), with ``--track-theme`` on top.
 
     Without either flag the theme is ``auto``; a calibrated JSON keeps its own theme.
     """
-    cfg = LaneDetectorConfig.load(args.vision_config)
+    cfg = LaneDetectorConfig.load(args.vision_config) if args.vision_config else (base or LaneDetectorConfig())
     return cfg.with_theme(args.track_theme or (None if args.vision_config else "auto"))
 
 
@@ -104,24 +118,83 @@ def throttle_byte(text: str) -> int:
     return value
 
 
+class LiveDiagnostics:
+    """``diagnostics.csv`` next to log.csv in live mode: what the car saw and was sent, per frame.
+
+    log.csv keeps the assignment's 4 columns; this file adds what a real-car debrief needs:
+    was the lane found, the offsets, the exact bytes and how fresh the video frame was.
+    """
+
+    COLUMNS = ("time", "frame", "found", "confidence", "offset", "lookahead", "wheel", "speed",
+               "steering_byte", "throttle_byte", "stream_fps", "frame_age_ms", "buffer_lag_ms", "skipped")
+
+    def __init__(self, path: Path, source: LiveStreamVideoSource, actuator: RCActuator) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._file = open(path, "w", encoding="utf-8", newline="")
+        self._file.write(",".join(self.COLUMNS) + "\n")
+        self.source, self.actuator = source, actuator
+
+    def __call__(self, packet, detection, command) -> None:
+        steering, throttle = self.actuator.last_bytes  # the command was just sent: its real bytes
+        st = self.source.stats()
+        fmt = lambda v: "" if v is None else f"{v:.1f}"  # noqa: E731
+        self._file.write(f"{packet.timestamp:.3f},{packet.index},{int(detection.found)},{detection.confidence:.2f},"
+                         f"{detection.offset:.3f},{detection.lookahead_offset:.3f},{command.wheel_percent:.1f},"
+                         f"{command.speed:.1f},{steering:#04x},{throttle:#04x},{fmt(st['stream_fps'])},"
+                         f"{fmt(st['frame_age_ms'])},{fmt(st['buffer_lag_ms'])},{int(st['skipped'] or 0)}\n")
+
+    def close(self) -> None:
+        self._file.close()
+
+
+def live_rc_config(args: argparse.Namespace) -> RCConfig:
+    # RCConfig refuses bad bytes (reverse throttle, min > max, center outside left..right):
+    # ValueError -> "error: ..." exit 1, before anything talks to the car.
+    return RCConfig(car_ip=args.ip, control_port=args.port, min_throttle=args.min_throttle,
+                    max_throttle=args.max_throttle, steer_left=args.steer_left_byte,
+                    steer_center=args.steer_center_byte, steer_right=args.steer_right_byte,
+                    invert_steering=args.invert_steering, dry_run=args.dry_run)
+
+
+def any_byte(text: str) -> int:
+    """``--steer-*-byte``: any byte 0x00..0xFF, written in hex (e.g. 0x40)."""
+    try:
+        value = int(text, 0)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a number; write the byte in hex, e.g. 0x40")
+    if not 0 <= value <= 0xFF:
+        raise argparse.ArgumentTypeError(f"{text} is outside 0x00 .. 0xFF")
+    return value
+
+
 def cmd_live(args: argparse.Namespace) -> None:
     # Everything that can fail on bad arguments happens before anything talks to the car.
-    # RCConfig also refuses --min-throttle above --max-throttle (ValueError -> "error: ..." exit 1).
-    rc = RCConfig(car_ip=args.ip, control_port=args.port, min_throttle=args.min_throttle,
-                  max_throttle=args.max_throttle, invert_steering=args.invert_steering, dry_run=args.dry_run)
-    detector = CVLaneDetector(load_vision(args))
-    controller = PIDController(load_pid(args.pid))
+    rc = live_rc_config(args)
+    print(f"steering bytes   : left {rc.steer_left:#04x}, center {rc.steer_center:#04x}, right {rc.steer_right:#04x}"
+          f"{' (inverted)' if rc.invert_steering else ''}")
+    print(f"throttle bytes   : stop {0x80:#x}, Speed > 0 % -> {rc.min_throttle:#x} .. {rc.max_throttle:#x}")
+    if args.test_hardware:
+        run_hardware_test(RCActuator(rc))  # no video needed; always ends with stop + center
+        return
+    detector = CVLaneDetector(load_vision(args, base=LaneDetectorConfig(**LIVE_CAMERA)))
+    controller = PIDController(load_pid(args.pid, base=live_pid_config()))
     url = args.url or f"rtsp://{args.ip}/live/ch00_1"
-    source = LiveStreamVideoSource(url)
+    source = LiveStreamVideoSource(url, transport=args.rtsp_transport)
     out_dir = args.out or str(Path("outputs") / "live")
-    actuator = None
+    actuator = logger = diagnostics = None
     try:
         actuator = RCActuator(rc)  # starts the heartbeat (stop + center until the first command)
-        logger = None if args.no_record else DataLogger(out_dir, fps=source.get_fps(),
-                                                         video_scale=args.video_scale)
-        loop = AutonomousLoop(source, detector, controller, actuator,
-                              OverlayRenderer(), logger, display=not args.headless)
-        print(f"throttle bytes   : stop {0x80:#x}, Speed > 0 % -> {rc.min_throttle:#x} .. {rc.max_throttle:#x}")
+        if not args.no_record:
+            logger = DataLogger(out_dir, fps=source.get_fps(), video_scale=args.video_scale)
+            diagnostics = LiveDiagnostics(Path(out_dir) / "diagnostics.csv", source, actuator)
+
+        def hud() -> list[str]:
+            steering, throttle = actuator.last_bytes
+            return source.hud_lines() + [f"Bytes S {steering:#04x} T {throttle:#04x}"]
+
+        loop = AutonomousLoop(source, detector, controller, actuator, OverlayRenderer(), logger,
+                              display=not args.headless, on_frame=diagnostics, hud=hud)
+        print(f"video stream     : {url} ({source.get_fps():.1f} fps measured, transport {args.rtsp_transport})")
         print("Driving autonomously. Press Q in the video window (or Ctrl+C) to STOP the car.")
         try:
             stats = loop.run(max_frames=args.max_frames)
@@ -130,10 +203,18 @@ def cmd_live(args: argparse.Namespace) -> None:
     finally:
         # Normally loop.run() did both already (both are safe to repeat); this covers a
         # failure or Ctrl+C before the loop started.
-        if actuator is not None:
-            actuator.stop()
-        source.release()
+        try:
+            if actuator is not None:
+                actuator.stop()
+            source.release()
+        finally:
+            if diagnostics is not None:
+                diagnostics.close()
     print_summary(stats, out_dir if logger else None, source.get_fps())
+    st = source.stats()
+    print(f"video freshness  : stream {st['stream_fps'] or 0:.1f} fps, {int(st['skipped'] or 0)} frames skipped "
+          "(the loop was busy), extra buffer delay "
+          + ("n/a" if st["buffer_lag_ms"] is None else f"{st['buffer_lag_ms']:.0f} ms at the end"))
     print(f"track theme      : {detector.theme_summary()}")
 
 
@@ -209,7 +290,18 @@ def build_parser() -> argparse.ArgumentParser:
     lv.add_argument("--max-throttle", default=DEFAULT_MAX_THROTTLE, type=throttle_byte,
                     help="throttle byte at Speed 100%%, in hex: 0x80 = stop .. 0xFF "
                          f"(default {DEFAULT_MAX_THROTTLE:#x})")
+    lv.add_argument("--steer-left-byte", default=0x40, type=any_byte,
+                    help="steering byte for full lock LEFT (default 0x40, as in the starter code)")
+    lv.add_argument("--steer-right-byte", default=0xC0, type=any_byte,
+                    help="steering byte for full lock RIGHT (default 0xC0)")
+    lv.add_argument("--steer-center-byte", default=0x80, type=any_byte,
+                    help="steering trim: the byte that drives straight (default 0x80)")
     lv.add_argument("--invert-steering", action="store_true", help="use if the car steers the wrong way")
+    lv.add_argument("--test-hardware", action="store_true",
+                    help="5 s self-test, wheels off the ground: left, center, right, half left/right, "
+                         "gentle forward, stop. No video needed")
+    lv.add_argument("--rtsp-transport", choices=RTSP_TRANSPORTS, default="auto",
+                    help="auto = FFmpeg tries UDP (lowest latency) then TCP; force one if needed")
     lv.add_argument("--dry-run", action="store_true", help="do not send UDP packets")
     lv.add_argument("--headless", action="store_true", help="no video window")
     lv.add_argument("--max-frames", type=int)
@@ -217,7 +309,8 @@ def build_parser() -> argparse.ArgumentParser:
     lv.add_argument("--no-record", action="store_true")
     lv.add_argument("--video-scale", type=float, default=0.5,
                     help="scale of recorded videos (smaller = less CPU while driving)")
-    lv.add_argument("--pid")
+    lv.add_argument("--pid", help="JSON with PID settings; keys it lacks keep the live defaults "
+                                  "(slow, pulse throttle in curves - see live_pid_config)")
     lv.add_argument("--vision-config", help="JSON file with detector settings (from 'calibrate')")
     lv.add_argument("--track-theme", choices=THEMES,
                    help="dark = navy road + white dashes, light = white road + black dashes, "

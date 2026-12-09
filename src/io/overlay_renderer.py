@@ -12,7 +12,7 @@ exponential moving average of the commanded wheel, so it glides instead of twitc
 from __future__ import annotations
 
 from collections import deque
-from typing import Optional, Tuple
+from typing import Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -57,7 +57,8 @@ class OverlayRenderer:
         return self.arrow_wheel
 
     def render(self, frame: np.ndarray, detection: DetectionResult,
-               command: ControlCommand) -> np.ndarray:
+               command: ControlCommand, extra_lines: Optional[Sequence[str]] = None) -> np.ndarray:
+        """``extra_lines``: more HUD text under Wheel/Speed (live mode: stream fps / delay)."""
         out = frame.copy()
         h, w = out.shape[:2]
         s = w / 640.0  # scale line widths / fonts with resolution
@@ -83,8 +84,9 @@ class OverlayRenderer:
         lines = [f"Wheel: {wheel_pct:.0f}%", f"Speed: {speed:.0f}%"]
         if not detection.found:
             lines.append("LANE LOST")
-        line_h = int(34 * s)
-        box_w, box_h = int(230 * s), line_h * len(lines) + int(12 * s)
+        extra = list(extra_lines or ())
+        line_h, small_h = int(34 * s), int(24 * s)
+        box_w, box_h = int(230 * s), line_h * len(lines) + small_h * len(extra) + int(12 * s)
         overlay = out.copy()
         cv2.rectangle(overlay, (int(8 * s), int(8 * s)), (int(8 * s) + box_w, int(8 * s) + box_h), (0, 0, 0), -1)
         out = cv2.addWeighted(overlay, 0.55, out, 0.45, 0)
@@ -92,4 +94,7 @@ class OverlayRenderer:
             color = RED if text == "LANE LOST" else WHITE
             org = (int(18 * s), int(8 * s) + line_h * (i + 1) - int(4 * s))
             cv2.putText(out, text, org, font, scale, color, max(1, thick // 2), cv2.LINE_AA)
+        for i, text in enumerate(extra):
+            org = (int(18 * s), int(8 * s) + line_h * len(lines) + small_h * (i + 1) - int(2 * s))
+            cv2.putText(out, text, org, font, scale * 0.62, WHITE, 1, cv2.LINE_AA)
         return out

@@ -88,8 +88,12 @@ def _check_throttle_range(min_throttle: int, max_throttle: int) -> None:
 class RCConfig:
     car_ip: str = "172.16.11.1"
     control_port: int = 23458
-    steering_min: int = 0x40          # full lock one way (starter code range)
-    steering_max: int = 0xC0          # full lock the other way
+    # Steering bytes (starter code: 0x40 = full lock LEFT, 0x80 = straight, 0xC0 = full lock
+    # RIGHT; confirmed on the real car: a command below 0x80 makes the camera view swing right,
+    # i.e. the car turns left). steer_center is the trim: the byte that really drives straight.
+    steer_left: int = 0x40
+    steer_center: int = CENTER
+    steer_right: int = 0xC0
     min_throttle: int = DEFAULT_MIN_THROTTLE  # byte for the slightest Speed > 0 % (motor deadzone)
     max_throttle: int = DEFAULT_MAX_THROTTLE  # byte sent at Speed 100 %
     invert_steering: bool = False     # flip if "Wheel +" turns the car left
@@ -101,8 +105,14 @@ class RCConfig:
 
     def __post_init__(self) -> None:
         _check_throttle_range(self.min_throttle, self.max_throttle)
-        if not 0 <= self.steering_min <= CENTER <= self.steering_max <= 0xFF:
-            raise ValueError("steering bytes must satisfy 0 <= steering_min <= 0x80 <= steering_max <= 0xFF")
+        for name in ("steer_left", "steer_center", "steer_right"):
+            value = getattr(self, name)
+            if not isinstance(value, int) or not 0 <= value <= 0xFF:
+                raise ValueError(f"{name} must be a byte 0x00..0xFF, got {value!r}")
+        low, high = sorted((self.steer_left, self.steer_right))
+        if not low < self.steer_center < high:
+            raise ValueError(f"steer_center {self.steer_center:#x} must lie strictly between steer_left "
+                             f"{self.steer_left:#x} and steer_right {self.steer_right:#x}")
         if self.heartbeat_hz <= 0 or self.command_timeout_s <= 0:
             raise ValueError("heartbeat_hz and command_timeout_s must be positive")
 
@@ -122,16 +132,16 @@ def build_packet(steering: int, throttle: int) -> bytes:
 def command_to_bytes(command: ControlCommand, config: RCConfig) -> tuple:
     """Map a command onto the car's steering and throttle bytes.
 
-    Wheel 50 % (straight) -> 0x80, 0 % (full left) -> 0x40, 100 % (full right) -> 0xC0.
+    Wheel 50 % (straight) -> steer_center (0x80), 0 % (full left) -> steer_left (0x40),
+    100 % (full right) -> steer_right (0xC0); linear on each side of the center.
     Speed <= 0 -> 0x80 (stop); Speed in (0, 100] -> linearly into [min_throttle, max_throttle],
     so a slowed-down curve still gets enough throttle to overcome the motor's stiction.
     """
     wheel = -command.wheel if config.invert_steering else command.wheel
-    if wheel >= 0:
-        steering = CENTER + wheel / 100.0 * (config.steering_max - CENTER)
-    else:
-        steering = CENTER + wheel / 100.0 * (CENTER - config.steering_min)
-    steering = clamp(round(steering), config.steering_min, config.steering_max)
+    full = config.steer_right if wheel >= 0 else config.steer_left
+    steering = config.steer_center + abs(wheel) / 100.0 * (full - config.steer_center)
+    low, high = sorted((config.steer_left, config.steer_right))
+    steering = clamp(round(steering), max(low, 0), min(high, 0xFF))
     if command.speed <= 0:
         return int(steering), THROTTLE_STOP
     # RCConfig validates the range, but clamp again so even a config edited after creation can
@@ -150,14 +160,17 @@ class RCActuator(CarActuator):
     ``command_timeout_s`` (frozen video stream, stuck loop), it sends stop + center.
     """
 
-    STOP_PACKET = build_packet(CENTER, THROTTLE_STOP)
+    STOP_PACKET = build_packet(CENTER, THROTTLE_STOP)  # per instance: uses the config's steer_center
 
     def __init__(self, config: Optional[RCConfig] = None) -> None:
         self.config = config or RCConfig()
+        # Stop + (trimmed) center: what the dead-man switch and stop() send.
+        self.STOP_PACKET = build_packet(self.config.steer_center, THROTTLE_STOP)
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._lock = threading.Lock()
         self._packet = self.STOP_PACKET
         self._command: Optional[ControlCommand] = None  # last command, re-mapped on a range change
+        self._bytes = (self.config.steer_center, THROTTLE_STOP)  # (steering, throttle) of _packet
         self._last_command = time.monotonic()
         self.packets_sent = 0
         self.watchdog_stops = 0  # heartbeats that sent stop because commands went stale
@@ -190,7 +203,8 @@ class RCActuator(CarActuator):
         if self._closed:
             return
         with self._lock:  # same lock as set_throttle_range: the mapping and packet stay consistent
-            packet = build_packet(*command_to_bytes(command, self.config))
+            self._bytes = command_to_bytes(command, self.config)
+            packet = build_packet(*self._bytes)
             self._packet = packet
             self._command = command
             self._last_command = time.monotonic()
@@ -198,6 +212,12 @@ class RCActuator(CarActuator):
             self._send(packet)  # send right away too, don't wait for the heartbeat
         except OSError:
             pass
+
+    @property
+    def last_bytes(self) -> Tuple[int, int]:
+        """``(steering, throttle)`` bytes of the last command (what the heartbeat repeats)."""
+        with self._lock:
+            return self._bytes
 
     @property
     def throttle_range(self) -> Tuple[int, int]:
@@ -219,7 +239,8 @@ class RCActuator(CarActuator):
             new_max = self.config.max_throttle if max_throttle is None else max_throttle
             self.config = replace(self.config, min_throttle=new_min, max_throttle=new_max)  # validates
             if self._command is not None and not self._closed:
-                self._packet = build_packet(*command_to_bytes(self._command, self.config))
+                self._bytes = command_to_bytes(self._command, self.config)
+                self._packet = build_packet(*self._bytes)
             return self.config.min_throttle, self.config.max_throttle
 
     def stop(self) -> None:
@@ -233,6 +254,7 @@ class RCActuator(CarActuator):
         stop_packet = self.STOP_PACKET
         with self._lock:
             self._packet = stop_packet
+            self._bytes = (self.config.steer_center, THROTTLE_STOP)
         self._running = False
         if self._thread.is_alive():
             self._thread.join(timeout=1.0)

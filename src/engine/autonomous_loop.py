@@ -59,9 +59,11 @@ class AutonomousLoop:
     def __init__(self, source: VideoSource, detector: LaneDetector, controller: Controller,
                  actuator: CarActuator, renderer: Optional[OverlayRenderer] = None,
                  logger: Optional[DataLogger] = None, display: bool = False,
-                 on_frame: Optional[FrameCallback] = None, realtime: bool = False) -> None:
+                 on_frame: Optional[FrameCallback] = None, realtime: bool = False,
+                 hud: Optional[Callable[[], List[str]]] = None) -> None:
         """``realtime``: with ``display``, show frames at the source's FPS (1x speed) instead of
-        as fast as the CPU allows. Has no effect without ``display`` - headless runs never sleep."""
+        as fast as the CPU allows. Has no effect without ``display`` - headless runs never sleep.
+        ``hud``: extra overlay text per frame (live mode: stream fps and delay)."""
         self.source = source
         self.detector = detector
         self.controller = controller
@@ -71,6 +73,7 @@ class AutonomousLoop:
         self.display = display
         self.on_frame = on_frame
         self.realtime = realtime
+        self.hud = hud
         self.stats = LoopStats()
 
     def run(self, max_frames: Optional[int] = None) -> LoopStats:
@@ -102,7 +105,8 @@ class AutonomousLoop:
 
                 overlay = None
                 if self.renderer is not None and (self.logger is not None or self.display):
-                    overlay = self.renderer.render(packet.image, detection, command)
+                    extra = self.hud() if self.hud is not None else None
+                    overlay = self.renderer.render(packet.image, detection, command, extra)
                 if self.logger is not None:
                     self.logger.log(packet, command, overlay)
                 if self.display and overlay is not None:

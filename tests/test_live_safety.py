@@ -384,7 +384,7 @@ def test_cmd_live_stops_the_car_if_setup_fails_after_connecting(monkeypatch, tmp
         raise PermissionError("output folder is read-only")
 
     source = _Frames()
-    monkeypatch.setattr(main, "LiveStreamVideoSource", lambda url: source)
+    monkeypatch.setattr(main, "LiveStreamVideoSource", lambda url, **kw: source)
     monkeypatch.setattr(main, "RCActuator", FakeRC)
     monkeypatch.setattr(main, "DataLogger", broken_logger)
     args = main.build_parser().parse_args(["live", "--dry-run", "--headless", "--out", str(tmp_path)])

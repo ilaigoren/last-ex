@@ -137,7 +137,21 @@ edge lines, on a dark floor, with other black track lines beyond the edges. On t
 * **Dark mode is unchanged:** all three original `log.csv` files are byte-identical (SHA-256) to before, with `auto` and with
   `--track-theme dark`. Benchmark race metrics are identical too.
 
-## 3. Race day (real car), to be filled in
+## 3. First real-car run (outputs/live, 34 s): why it left the track
+
+* **Lane found in only 33 % of frames** (282 / 854). The rest: 249 lost frames creeping at 15 %, then 323 stopped frames.
+* **The same failure, three times:**
+  1. On the straight, the wheel hovered at 50–58 %, with single-frame detection glitches kicking it to 64–79 %. The D term alone added ±50 % for one glitch.
+  2. The car drifted right.
+  3. The controller ramped down to full left (0 %) over about 0.8 s, until the car suddenly swung left and overshot.
+  4. The lane was lost, and the car kept **full lock while creeping** off the mat.
+* **Steering polarity is correct.** 0x40 turns left: the image shifts right about 0.7 s later.
+* **Delay ≈ 0.7 s.** The cross-correlation between the steering command and the image yaw rate peaks at a 0.7 s lag (r = 0.29).
+* **Pull and non-linear steering.** At "straight" the car yaws right (≈ −73 px/s), and moderate commands barely turn it; only near full lock does it turn hard.
+* **Camera and stream.** The live camera's horizon is at 55.5 % (the course videos: 48 %), and the floor around the mat is light, not dark. The stream reports 30 fps but delivers 25, so the old recording played 1.2× too fast.
+* **In a simulator wrapper with this delay** (`python -m src.engine.real_car_check`), the simulator tuning goes off-track from 0.32 s of delay. The live preset (pulse throttle, stop-when-lost, glitch filter, I term) has 0 off-track events up to 0.32 s on 4 tracks.
+
+## 4. Race day (real car), to be filled in
 
 `python main.py live --min-throttle 0x__ --max-throttle 0x__ [--invert-steering] [--pid outputs/tuned_pid.json]`
 
@@ -149,7 +163,7 @@ edge lines, on a dark floor, with other black track lines beyond the edges. On t
 
 Recordings: `outputs/live/original.mp4`, `overlay.mp4`, `log.csv`.
 
-## 4. Conclusions
+## 5. Conclusions
 * A **classical CV pipeline** (HSV asphalt mask + scanline tracing + perspective width model) is accurate
   and fast enough for this task. It needs no training data and no GPU, and runs in ~8 ms per 1080p frame.
 * **Calibrating on real footage mattered.** The first simulator guessed a road ~3× too wide relative to the
