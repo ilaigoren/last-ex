@@ -46,7 +46,7 @@ Every run writes `original.mp4`, `overlay.mp4` and `log.csv` (`time,frame,wheel,
 | `benchmark` | `python main.py benchmark` | Races 10 scenarios (tracks × noise) and writes the metrics to `outputs/benchmark/`. |
 | `tune` | `python main.py tune --trials 20` | Random search over the PID gains in the simulator, checked on held-out tracks. Saves `outputs/tuned_pid.json` (use with `--pid`). |
 | `calibrate` | `python main.py calibrate --input videos/white_track.mp4` | HSV + ROI sliders beside the road mask. **S** saves `outputs/calibrated_vision.json` with its `track_theme` (use with `--vision-config`). Without `--input` it uses the live stream. |
-| `live` | `python main.py live --max-throttle 0x8A --track-theme light` | Drives the **real car** over WiFi: see [Live classroom demo](#-live-classroom-demo). |
+| `live` | `python main.py live --min-throttle 0x90 --max-throttle 0xA8 --track-theme light` | Drives the **real car** over WiFi: see [Live classroom demo](#-live-classroom-demo). |
 
 **Tracks** (`simulate`, `benchmark --tracks`): `oval`, `stadium`, `bean`, `playmat`, `random:<seed>`, or a `track.json`. `playmat` copies the real mat. It has an outer loop, a right/left chicane, an inner S of a 180° **left** and a 180° **right** hairpin (22 cm radius), and red/white kerbs. It is the only preset with sharp right turns.
 
@@ -63,14 +63,14 @@ Every run writes `original.mp4`, `overlay.mp4` and `log.csv` (`time,frame,wheel,
    ```bash
    python main.py live --dry-run --track-theme light
    ```
-3. **Lift the wheels off the ground** and drive with a gentle throttle:
+3. **Lift the wheels off the ground** and check that the wheels spin forward:
    ```bash
-   python main.py live --max-throttle 0x8A --track-theme light
+   python main.py live --min-throttle 0x90 --max-throttle 0xA8 --track-theme light
    ```
-   `--max-throttle` is the throttle byte at Speed 100 %, in hex from `0x80` (stop) to `0xFF`. The default is `0x8C`, and `0x8A` is the starter code's "gentle forward". Other values are refused, because bytes below `0x80` mean reverse (a plain `90` is decimal = `0x5A`).
+   Speed 0 % always sends `0x80` (stop). Any Speed > 0 % is mapped linearly into `[--min-throttle, --max-throttle]`, so a slowed-down curve still overcomes the motor's stiction instead of stalling on the mat. The defaults are `--min-throttle 0x90` and `--max-throttle 0xA8`; the starter code's "gentle forward" `0x8A` barely moves the car. Both are hex bytes from `0x80` (stop) to `0xFF`, with min ≤ max. Other values are refused, because bytes below `0x80` mean reverse (a plain `90` is decimal = `0x5A`).
 4. If the wheels steer the wrong way, add `--invert-steering`.
 5. In new lighting or on a different mat, run `python main.py calibrate --track-theme light`, then add `--vision-config outputs/calibrated_vision.json`.
-6. Put the car on the track and raise `--max-throttle` step by step.
+6. Put the car on the track. If it stalls in curves, raise `--min-throttle` (e.g. `0x94`); if it is too fast on straights, lower `--max-throttle` (e.g. `0xA0`).
 
 **Emergency stop:** press **Q** in the video window, or **Ctrl+C** (also with `--headless`).
 - **On exit:** the car always gets stop + center (10 packets over 0.5 s), even after an error or a failed start-up.

@@ -35,7 +35,7 @@ The same software must also run on recorded FPV videos (offline evaluation) and 
 | FR-5 | Compute Speed % in [0, 100], slower in curves, and **never reverse**. | `test_never_reverses`, `test_speed_drops_in_curves_but_stays_in_range` |
 | FR-6 | On a lost lane, keep the last steering at low speed, then stop after a timeout. | `test_lost_lane_holds_steering_then_stops` |
 | FR-7 | Send commands to the real car using the starter-code UDP protocol (16 bytes, XOR checksum, 20 Hz heartbeat). | `test_rc_packet_protocol_matches_starter_code`, `test_rc_mapping_ranges_and_no_reverse` |
-| FR-8 | Always stop the car (stop + center) when the loop ends, including on errors, Ctrl+C and a failed start-up; send stop + center when commands go stale for 0.5 s (frozen stream). Refuse throttle settings that would drive in reverse. | `test_loop_always_stops_the_car_even_on_errors`, `test_loop_stops_the_car_on_ctrl_c`, `test_cmd_live_stops_the_car_if_setup_fails_after_connecting`, `test_heartbeat_sends_stop_when_commands_stop_arriving`, `test_cli_max_throttle_rejects_reverse_and_garbage` |
+| FR-8 | Always stop the car (stop + center) when the loop ends, including on errors, Ctrl+C and a failed start-up; send stop + center when commands go stale for 0.5 s (frozen stream). Refuse throttle settings that would drive in reverse. | `test_loop_always_stops_the_car_even_on_errors`, `test_loop_stops_the_car_on_ctrl_c`, `test_cmd_live_stops_the_car_if_setup_fails_after_connecting`, `test_heartbeat_sends_stop_when_commands_stop_arriving`, `test_cli_max_throttle_rejects_reverse_and_garbage`, `test_cli_min_throttle_rejects_reverse_and_garbage`, `test_rc_config_rejects_min_throttle_above_max_throttle`, `test_set_throttle_range_does_not_feed_the_dead_man_switch` |
 | FR-9 | Draw an overlay: the yellow detected center line (curved with the road) plus the "Wheel: XX%" and "Speed: YY%" HUD. | `video-overlay` runs on the real videos (`docs/results_summary.md`) |
 | FR-10 | Record the original video, the overlay video and `log.csv` with header `time,frame,wheel,speed` (wheel 0–100, 50 = straight), one row per frame, synchronised with the videos. | `test_data_logger.py` |
 | FR-11 | Simulate the car (kinematic model), the FPV camera, lap counting, lap times and off-track events on configurable tracks (presets, random seeds, JSON files). | `test_simulator.py` |
@@ -70,7 +70,7 @@ The same software must also run on recorded FPV videos (offline evaluation) and 
   black markings (`videos/white_track.mp4`, `light` theme). Other colours need new HSV thresholds (`calibrate`).
 * The camera faces forward with a roughly level horizon.
 * The car's exact steering direction and speed per throttle byte must be checked on the real car
-  (`--invert-steering`, `--max-throttle`).
+  (`--invert-steering`, `--min-throttle` for the motor deadzone, `--max-throttle`).
 
 ## 8. Acceptance criteria
 1. `python -m pytest` passes.

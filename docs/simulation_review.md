@@ -52,4 +52,4 @@ The detector learns the road-width factor online, so small mismatches correct th
 * Car dynamics are kinematic (no wheel slip) and the throttle-byte → speed mapping is a guess.
 
 These are why the real videos are part of the verification (see `results_summary.md`) and why
-live mode starts with a gentle `--max-throttle`.
+live mode has a tunable throttle range (`--min-throttle` / `--max-throttle`).

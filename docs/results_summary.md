@@ -139,9 +139,9 @@ edge lines, on a dark floor, with other black track lines beyond the edges. On t
 
 ## 3. Race day (real car), to be filled in
 
-`python main.py live --max-throttle 0x__ [--invert-steering] [--pid outputs/tuned_pid.json]`
+`python main.py live --min-throttle 0x__ --max-throttle 0x__ [--invert-steering] [--pid outputs/tuned_pid.json]`
 
-| Attempt | max-throttle | Laps in 60 s | Clean laps | Best lap | Off-track | Notes |
+| Attempt | min / max throttle | Laps in 60 s | Clean laps | Best lap | Off-track | Notes |
 |---|---|---|---|---|---|---|
 | 1 | | | | | | |
 | 2 | | | | | | |
@@ -161,6 +161,7 @@ Recordings: `outputs/live/original.mp4`, `overlay.mp4`, `log.csv`.
 * **Dependency injection** let one short loop drive a recorded video, the simulator and the real car. Every
   stage can be tested on its own.
 * **Remaining risks for race day:** fisheye distortion, motion blur at higher speed, WiFi latency, and the
-  unknown throttle-byte → speed curve. Mitigations: start with a gentle `--max-throttle` and raise it step by
-  step (it must be a hex byte 0x80–0xFF; lower values, which mean reverse, are refused); `--invert-steering` if needed;
+  unknown throttle-byte → speed curve. Mitigations: `--min-throttle` (default 0x90) maps every Speed > 0 % above the motor's
+  deadzone so curves do not stall, and `--max-throttle` (default 0xA8) caps the top speed; both are tuned step by step
+  (hex bytes 0x80–0xFF with min ≤ max; lower values, which mean reverse, are refused); `--invert-steering` if needed;
   the lost-lane stop, the stop-on-exit and the 0.5 s dead-man switch (frozen stream) are always active.

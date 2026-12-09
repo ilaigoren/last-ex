@@ -4,7 +4,7 @@
     python main.py simulate --track oval --display
     python main.py benchmark
     python main.py tune --trials 20
-    python main.py live --max-throttle 0x8C --track-theme light   # the real car (start gently!)
+    python main.py live --min-throttle 0x90 --max-throttle 0xA8 --track-theme light   # the real car
     python main.py calibrate --input videos/2026110811243200.mp4   # race-day colour tuning
 
 Run ``python main.py <mode> --help`` for all options of a mode.
@@ -19,7 +19,8 @@ from dataclasses import asdict, fields
 from functools import partial
 from pathlib import Path
 
-from src.actuators.actuators import MockActuator, RCActuator, RCConfig, SimActuator
+from src.actuators.actuators import (DEFAULT_MAX_THROTTLE, DEFAULT_MIN_THROTTLE, MockActuator, RCActuator,
+                                     RCConfig, SimActuator)
 from src.control.pid_controller import PIDConfig, PIDController
 from src.engine.autonomous_loop import AutonomousLoop, LoopStats
 from src.engine.benchmark import (DEFAULT_SCENARIOS, TABLE_HEADER, Scenario, format_row,
@@ -91,22 +92,23 @@ def cmd_simulate(args: argparse.Namespace) -> None:
 
 
 def throttle_byte(text: str) -> int:
-    """``--max-throttle``: a byte from 0x80 (stop) to 0xFF. Anything lower would mean REVERSE."""
+    """``--min/--max-throttle``: a byte from 0x80 (stop) to 0xFF. Anything lower would mean REVERSE."""
     try:
         value = int(text, 0)
     except ValueError:
-        raise argparse.ArgumentTypeError(f"'{text}' is not a number; write the byte in hex, e.g. 0x8C")
+        raise argparse.ArgumentTypeError(f"'{text}' is not a number; write the byte in hex, e.g. 0x90")
     if not 0x80 <= value <= 0xFF:
         raise argparse.ArgumentTypeError(
             f"{text} = {value:#x} is outside 0x80 (stop) .. 0xFF; bytes below 0x80 drive in reverse. "
-            "Write it in hex, e.g. 0x8C (a plain 90 is decimal = 0x5a)")
+            "Write it in hex, e.g. 0x90 (a plain 90 is decimal = 0x5a)")
     return value
 
 
 def cmd_live(args: argparse.Namespace) -> None:
     # Everything that can fail on bad arguments happens before anything talks to the car.
-    rc = RCConfig(car_ip=args.ip, control_port=args.port, max_throttle=args.max_throttle,
-                  invert_steering=args.invert_steering, dry_run=args.dry_run)
+    # RCConfig also refuses --min-throttle above --max-throttle (ValueError -> "error: ..." exit 1).
+    rc = RCConfig(car_ip=args.ip, control_port=args.port, min_throttle=args.min_throttle,
+                  max_throttle=args.max_throttle, invert_steering=args.invert_steering, dry_run=args.dry_run)
     detector = CVLaneDetector(load_vision(args))
     controller = PIDController(load_pid(args.pid))
     url = args.url or f"rtsp://{args.ip}/live/ch00_1"
@@ -119,6 +121,7 @@ def cmd_live(args: argparse.Namespace) -> None:
                                                          video_scale=args.video_scale)
         loop = AutonomousLoop(source, detector, controller, actuator,
                               OverlayRenderer(), logger, display=not args.headless)
+        print(f"throttle bytes   : stop {0x80:#x}, Speed > 0 % -> {rc.min_throttle:#x} .. {rc.max_throttle:#x}")
         print("Driving autonomously. Press Q in the video window (or Ctrl+C) to STOP the car.")
         try:
             stats = loop.run(max_frames=args.max_frames)
@@ -200,8 +203,12 @@ def build_parser() -> argparse.ArgumentParser:
     lv.add_argument("--ip", default="172.16.11.1")
     lv.add_argument("--port", type=int, default=23458)
     lv.add_argument("--url", help=f"video URL (default {DEFAULT_RTSP_URL})")
-    lv.add_argument("--max-throttle", default=0x8C, type=throttle_byte,
-                    help="throttle byte at Speed 100%%, in hex: 0x80 = stop .. 0xFF (default 0x8C)")
+    lv.add_argument("--min-throttle", default=DEFAULT_MIN_THROTTLE, type=throttle_byte,
+                    help="throttle byte for the slightest Speed > 0%%, in hex: just enough to overcome the "
+                         f"motor's stiction (default {DEFAULT_MIN_THROTTLE:#x}; must be <= --max-throttle)")
+    lv.add_argument("--max-throttle", default=DEFAULT_MAX_THROTTLE, type=throttle_byte,
+                    help="throttle byte at Speed 100%%, in hex: 0x80 = stop .. 0xFF "
+                         f"(default {DEFAULT_MAX_THROTTLE:#x})")
     lv.add_argument("--invert-steering", action="store_true", help="use if the car steers the wrong way")
     lv.add_argument("--dry-run", action="store_true", help="do not send UDP packets")
     lv.add_argument("--headless", action="store_true", help="no video window")
