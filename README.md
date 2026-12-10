@@ -6,7 +6,7 @@ Camera → lane detection → steering & speed → car, with no human in the loo
 ![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)
 ![OpenCV](https://img.shields.io/badge/OpenCV-4.8%2B-5C3EE8?logo=opencv&logoColor=white)
 ![NumPy](https://img.shields.io/badge/NumPy-1.24%2B-013243?logo=numpy&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-312%2F312%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-334%2F334%20passing-brightgreen)
 ![Benchmark](https://img.shields.io/badge/benchmark-10%2F10%20passing-brightgreen)
 
 ---
@@ -20,14 +20,14 @@ Camera → lane detection → steering & speed → car, with no human in the loo
 | ⚡ **Real-time** | ~3 ms per frame in simulation, ~8 ms per 1080p frame on real FPV video, against a 40 ms budget at 25 fps |
 | 🪶 **Lean (KISS)** | 4 packages: `opencv-python`, `numpy`, `imageio-ffmpeg` (optional: small H.264 videos) and `pytest`. CPU only, no GPU, no training data |
 | 🧩 **Clean OOP** | 4 abstract interfaces (`VideoSource`, `LaneDetector`, `Controller`, `CarActuator`) with dependency injection: one loop drives a video, the simulator or the real car |
-| 🛡️ **Safe** | Stop + center on exit, error or Ctrl+C; 0.5 s dead-man switch on a frozen stream; never reverses |
-| ✅ **Verified** | 312 automated tests; 10/10 benchmark scenarios passing with 0 off-track events |
+| 🛡️ **Safe** | Stop + center on exit, error or Ctrl+C; 0.5 s dead-man switch on a frozen stream; the autopilot never reverses (reverse is a manual-only cockpit key) |
+| ✅ **Verified** | 334 automated tests; 10/10 benchmark scenarios passing with 0 off-track events |
 
 ## 🚀 Quickstart
 
 ```bash
 pip install -r requirements.txt
-python -m pytest                                                   # 312 tests, ~2 min
+python -m pytest                                                   # 334 tests, ~2 min
 python main.py simulate --track bean --display                     # watch the simulated car race
 python main.py video-overlay --input videos/2026110811243200.mp4   # run on a real FPV video
 ```
@@ -124,6 +124,7 @@ It uses only tkinter, which comes with Python, so there are no extra packages. I
 | Key | Action |
 |---|---|
 | **W** / **↑** (hold) | Drive forward at Speed 100 % (`--max-throttle`). Release: stop (`0x80`). |
+| **S** / **↓** (hold) | **Reverse, MANUAL only**: the forward range mirrored below `0x80` (`0x68` with the defaults `0x94`–`0x98`, at most `0x60`). Release: stop (`0x80`). W and S together: stop. The panel shows **REV**. |
 | **A** / **←**, **D** / **→** (hold) | Full left / right lock. Release: straight. |
 | **M** | AUTO ↔ MANUAL. |
 | **Space** | E-STOP: MANUAL, Speed 0 %, wheel centered, sent at once. |
@@ -131,16 +132,17 @@ It uses only tkinter, which comes with Python, so there are no extra packages. I
 | **-** / **[** | Max throttle −2 bytes (min moves down with it if needed). |
 | **Q** / **Esc** | Stop the car and quit. |
 
-The mouse does the same: the **AUTO**, **MANUAL** and red **E-STOP** buttons, hold **▲ ◄ ►** to drive, and the sliders and −/+ for max and min throttle.
+The mouse does the same: the **AUTO**, **MANUAL** and red **E-STOP** buttons, hold **▲ ◄ ► ▼** to drive (▼ = reverse), and the sliders and −/+ for max and min throttle.
 
 - **Same safety path as the autopilot.** Manual commands go through the same actuator as the controller's:
-  - the `0x80`–`0xFF` clamp (never reverse), `--invert-steering`, `--steer-center-byte` and the steering boost;
+  - the `0x80`–`0xFF` clamp, `--invert-steering`, `--steer-center-byte` and the steering boost;
   - the 0.5 s dead-man switch: a frozen video stops the car even with W held;
   - the recording: `log.csv`, and `diagnostics.csv`, whose `mode` column shows who drove.
 - **Keys.** A held key drives until it is released. The OS's key auto-repeat is ignored, including X11's release+press pairs, and one press of + or − is one step.
   - A key held through a mode change or an E-STOP does nothing until it is pressed again.
   - If the window loses focus, every key is released.
   - A drive key in AUTO takes over (MANUAL), and entering AUTO restarts the controller from a standstill.
+- **Reverse is manual-only.** The cockpit's MANUAL mode is the only code that can send a byte below `0x80`: it needs a reverse command *and* an explicit `allow_reverse=True` at the actuator, which the autopilot never passes (its commands are clamped to Speed ≥ 0 %). Entering AUTO, E-STOP or losing the window focus while reversing sends stop at once; the dead-man switch and stop + center on exit apply as for forward. In `simulate --gui` the car drives backward with real reversing kinematics (wheels right → nose swings left). `log.csv` records a reverse as a negative `speed`.
 - **Quitting.** Closing the window, Q / Esc and Ctrl+C in the terminal all send stop + center first, then close the recording.
 - **`simulate --gui`** runs the simulator in real time (25 fps, 10 minutes unless `--duration` is given). It drives the simulator through the same byte mapping as the car, so the throttle controls work there too. With its range `0x80`–`0xFF` it drives like the plain simulator (speeds rounded to whole bytes).
 
@@ -206,7 +208,7 @@ flowchart LR
 
 Every box is an abstract interface in [`src/interfaces/`](src/interfaces/), injected into one short [`AutonomousLoop`](src/engine/autonomous_loop.py).
 
-- **Commands:** `Wheel` runs 0–100 % (0 = full left, **50 = straight**, 100 = full right). `Speed` runs 0–100 % and never reverses.
+- **Commands:** `Wheel` runs 0–100 % (0 = full left, **50 = straight**, 100 = full right). `Speed` runs 0–100 % and never reverses (only the cockpit's manual reverse logs a negative `speed`).
 - **Overlay vs. log:** only the overlay is smoothed, so people can read it: an adaptive EMA on the yellow line, an EMA on the green arrow, and a 5-frame HUD average. `log.csv` and the car get the **exact per-frame** command.
 
 <details>
@@ -241,7 +243,7 @@ src/
 ├── simulation/                    tracks + FPV simulator
 ├── engine/                        autonomous loop, benchmark and tuning
 └── ui/                            --gui cockpit: state (cockpit.py, headless) + tkinter window
-tests/                             312 unit + integration tests (pytest)
+tests/                             334 unit + integration tests (pytest)
 docs/                              SRS, simulator review, testing, results
 videos/                            real FPV course videos
 outputs/                           benchmark results, tuned PID, per-run log.csv + overlay.mp4
@@ -256,7 +258,7 @@ reference/my-car-control-master/   course starter code (car protocol reference)
 
 ## 📚 Testing & documentation
 
-`python -m pytest` runs 312 tests in about 2 minutes, with no car or GPU. They cover vision, control, logging, the simulator, end-to-end races, live-mode safety and the cockpit. All are headless except two short cockpit-window smoke tests, which are skipped where Tk has no display.
+`python -m pytest` runs 334 tests in about 2 minutes, with no car or GPU. They cover vision, control, logging, the simulator, end-to-end races, live-mode safety and the cockpit. All are headless except two short cockpit-window smoke tests, which are skipped where Tk has no display.
 
 | Document | Contents |
 |---|---|

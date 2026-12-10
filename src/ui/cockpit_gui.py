@@ -34,6 +34,7 @@ VIDEO_WIDTH = 640
 POLL_MS = 30
 WHEEL_MAX_DEG = 120.0       # how far the drawn wheel turns at full lock
 BG, PANEL, FG, DIM = "#14161a", "#1e2127", "#e8e8e8", "#9aa0a6"
+REVERSE_COLOR = "#d9822b"   # MANUAL reverse: the REV indicator and the speed bar
 BADGE_COLORS = {AUTO: "#2e9d4f", MANUAL: "#2f6fbf", ESTOP: "#d0342c"}
 
 
@@ -121,6 +122,8 @@ class CockpitWindow:
         self.badge = tk.Label(top, text=MANUAL, fg="white", bg=BADGE_COLORS[MANUAL], width=8,
                               font=("Segoe UI", 15, "bold"))
         self.badge.pack(side="left")
+        self.rev = tk.Label(top, text="", fg="white", bg=PANEL, width=4, font=("Segoe UI", 13, "bold"))
+        self.rev.pack(side="left", padx=(6, 0))  # "REV" while the MANUAL reverse drives
         self.lane = tk.Label(top, text="LANE LOST", fg="white", bg="#8a2b26", width=11, font=("Segoe UI", 11, "bold"))
         self.lane.pack(side="right")
 
@@ -157,7 +160,8 @@ class CockpitWindow:
         # hold-to-drive pad
         pad = tk.Frame(panel, bg=PANEL)
         pad.pack()
-        for text, action, row, col in (("▲", "forward", 0, 1), ("◄", "left", 1, 0), ("►", "right", 1, 2)):
+        for text, action, row, col in (("▲", "forward", 0, 1), ("◄", "left", 1, 0), ("►", "right", 1, 2),
+                                       ("▼", "reverse", 2, 1)):  # reverse: MANUAL only
             b = tk.Label(pad, text=text, width=4, bg="#3a3f47", fg="white", font=("Segoe UI", 14, "bold"),
                          relief="raised", bd=2)
             b.grid(row=row, column=col, padx=2, pady=2)
@@ -165,7 +169,8 @@ class CockpitWindow:
             b.bind("<ButtonRelease-1>", lambda e, a=action, w=b: (w.configure(relief="raised"), cockpit.button_release(a)))
 
         tk.Label(panel, justify="left", fg=DIM, bg=PANEL, font=("Consolas", 8), text=(
-            "W/↑ drive  A/← D/→ steer (hold)\n"
+            "W/↑ drive  S/↓ reverse  A/← D/→ steer\n"
+            "(hold; reverse only in MANUAL)\n"
             "M  AUTO↔MANUAL    Space  E-STOP\n"
             "+/= or ]  max +2    - or [  max -2\n"
             "Q / Esc  quit (stops the car)")).pack(pady=(6, 0))
@@ -265,11 +270,15 @@ class CockpitWindow:
         self._angle += (target - self._angle) * 0.35  # glide, do not jump
         self._draw_wheel(self._angle)
         self.wheel.itemconfigure(self._wheel_text, text=f"{snap.wheel_percent:.0f}%")
-        width = int(round(280 * min(100.0, snap.speed) / 100.0))
+        width = int(round(280 * min(100.0, abs(snap.speed)) / 100.0))
         self.speed_bar.coords(self._bar, 0, 0, width, 20)
-        self.speed_bar.itemconfigure(self._bar_text, text=f"Speed {snap.speed:.0f} %")
+        self.speed_bar.itemconfigure(self._bar, fill=REVERSE_COLOR if snap.reversing else "#3fb950")
+        self.speed_bar.itemconfigure(self._bar_text, text=(f"REVERSE {abs(snap.speed):.0f} %" if snap.reversing
+                                                           else f"Speed {snap.speed:.0f} %"))
+        self.rev.configure(text="REV" if snap.reversing else "", bg=REVERSE_COLOR if snap.reversing else PANEL)
         if snap.throttle_byte is not None:
-            self.bytes.configure(text=f"Steer 0x{snap.steering_byte:02X}   Throttle 0x{snap.throttle_byte:02X}")
+            self.bytes.configure(text=f"Steer 0x{snap.steering_byte:02X}   Throttle 0x{snap.throttle_byte:02X}"
+                                      + ("  REV" if snap.reversing else ""))
         fps, lag = self.slot.fps(), None
         if self.stream_stats is not None:
             st = self.stream_stats()

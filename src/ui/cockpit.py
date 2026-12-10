@@ -6,12 +6,18 @@ is tested headless.
 
 Modes
     MANUAL  the keyboard or the on-screen buttons drive. Hold W / Up to drive (Speed 100 %, i.e.
-            ``--max-throttle``), A / Left or D / Right for full lock; release = stop (0x80) and
-            straight. Nothing held = the car stands still.
+            ``--max-throttle``), S / Down to REVERSE (the forward range mirrored below 0x80,
+            0x68 with the defaults, never below 0x60), A / Left or D / Right for full lock;
+            release = stop (0x80) and straight. W and S together = stop. Nothing held = the car
+            stands still.
     AUTO    the lane-following controller drives (it restarts from a standstill each time).
     E-STOP  shown when MANUAL was entered by the emergency stop: everything released, car
             stopped. Any drive key, AUTO or MANUAL leaves it.
 ``live --gui`` and ``simulate --gui`` start in MANUAL, stopped.
+
+Reverse is MANUAL-only: it is the only place that builds a ``ControlCommand.reverse`` and passes
+``allow_reverse=True`` to the actuator. AUTO sends the controller's command as before (never
+below 0x80). Entering AUTO, E-STOP or losing the window focus while reversing sends stop at once.
 
 Every command goes through ``drive()`` (the driving loop, once per frame) or is sent at once
 by a key / button event, always under one lock: once ``emergency_stop()`` returns, no older
@@ -34,11 +40,12 @@ BYTE_MIN, BYTE_MAX = 0x80, 0xFF   # throttle bytes: 0x80 = stop; anything lower 
 NUDGE_BYTES = 2                    # one press of + / - moves --max-throttle by this much
 
 # Tk key names (keysym, lower case) -> what they do.
-DRIVE_KEYS = {"w": "forward", "up": "forward", "a": "left", "left": "left", "d": "right", "right": "right"}
+DRIVE_KEYS = {"w": "forward", "up": "forward", "s": "reverse", "down": "reverse",
+              "a": "left", "left": "left", "d": "right", "right": "right"}
 MAX_UP_KEYS = {"plus", "equal", "kp_add", "bracketright"}
 MAX_DOWN_KEYS = {"minus", "underscore", "kp_subtract", "bracketleft"}
 QUIT_KEYS = {"q", "escape"}
-DRIVE_ACTIONS = ("forward", "left", "right")
+DRIVE_ACTIONS = ("forward", "reverse", "left", "right")
 
 
 def clamp_byte(value: int) -> int:
@@ -58,9 +65,10 @@ class CockpitSnapshot:
     throttle_byte: Optional[int]
     min_throttle: Optional[int]    # throttle range, if the actuator can change it
     max_throttle: Optional[int]
-    held: Tuple[str, ...]          # manual actions held: forward / left / right
+    held: Tuple[str, ...]          # manual actions held: forward / reverse / left / right
     estops: int
     quit_requested: bool
+    reversing: bool = False        # the last command sent was a MANUAL reverse (shown as REV)
 
 
 class Cockpit:
@@ -72,12 +80,14 @@ class Cockpit:
     """
 
     def __init__(self, actuator: CarActuator, start_mode: str = MANUAL, release_delay_s: float = 0.0,
-                 manual_speed: float = 100.0, clock: Callable[[], float] = time.monotonic) -> None:
+                 manual_speed: float = 100.0, clock: Callable[[], float] = time.monotonic,
+                 reverse_speed: float = 100.0) -> None:
         if start_mode not in (AUTO, MANUAL):
             raise ValueError(f"start_mode must be {AUTO} or {MANUAL}, got {start_mode!r}")
         self.actuator = actuator
         self.release_delay_s = release_delay_s
         self.manual_speed = manual_speed
+        self.reverse_speed = reverse_speed  # |Speed %| of the MANUAL reverse (mirrored below 0x80)
         self.clock = clock
         self._lock = threading.RLock()
         self._mode = start_mode
@@ -112,6 +122,8 @@ class Cockpit:
                 self._auto_starts += 1
             self._mode, self._estopped = AUTO, False
             self._suppress_held()
+            if self._last.speed < 0.0:  # was reversing: stop now, not at the next frame
+                self._send(ControlCommand(self._last.wheel, 0.0))
 
     def set_manual(self) -> None:
         """Drive by hand; with nothing held the car stops at once."""
@@ -269,7 +281,7 @@ class Cockpit:
             if self._estopped:
                 command = ControlCommand.stop()
             elif self._mode == AUTO:
-                command = auto_command
+                command = auto_command  # sent without allow_reverse: never below 0x80
             else:
                 command = self._manual_command()
             self._send(command)
@@ -286,7 +298,7 @@ class Cockpit:
                 steering_byte=steering, throttle_byte=throttle,
                 min_throttle=None if rng is None else rng[0], max_throttle=None if rng is None else rng[1],
                 held=tuple(a for a in DRIVE_ACTIONS if a in self._held_actions()),
-                estops=self._estops, quit_requested=self._quit)
+                estops=self._estops, quit_requested=self._quit, reversing=self._last.speed < 0.0)
 
     # ------------------------------------------------------------------ internals (lock held)
     def _held_actions(self) -> Set[str]:
@@ -295,7 +307,10 @@ class Cockpit:
     def _manual_command(self) -> ControlCommand:
         held = self._held_actions()
         wheel = (100.0 if "right" in held else 0.0) - (100.0 if "left" in held else 0.0)
-        return ControlCommand(wheel=wheel, speed=self.manual_speed if "forward" in held else 0.0)
+        forward, reverse = "forward" in held, "reverse" in held
+        if reverse and not forward:
+            return ControlCommand.reverse(wheel, self.reverse_speed)
+        return ControlCommand(wheel=wheel, speed=self.manual_speed if forward and not reverse else 0.0)
 
     def _take_over(self) -> None:
         """A drive key / button in AUTO or E-STOP: the driver takes over (MANUAL)."""
@@ -320,5 +335,11 @@ class Cockpit:
         self._buttons.clear()
 
     def _send(self, command: ControlCommand) -> None:
+        if command.speed < 0.0:
+            if command.reversing and self._mode == MANUAL and not self._estopped:
+                self.actuator.send_command(command, allow_reverse=True)  # the only reverse path
+                self._last = command
+                return
+            command = ControlCommand(command.wheel, 0.0)  # anywhere else: stop, never reverse
         self.actuator.send_command(command)
         self._last = command

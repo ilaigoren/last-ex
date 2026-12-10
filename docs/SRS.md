@@ -54,10 +54,10 @@ The same software must also run on recorded FPV videos (offline evaluation) and 
 | NFR-2 Freshness | Live mode always processes the newest frame (no growing buffer) | latest-frame reader thread | implemented |
 | NFR-3 Non-blocking I/O | Video encoding must not stall the control loop; in live mode neither may overlay rendering, recording or the GUI | background writer thread; live: post-processing thread (control path = newest frame → detect → control → UDP) | implemented, `test_live_latency.py` |
 | NFR-10 Live latency | Low end-to-end video latency on the real car: low-delay decoder, PC frame-in → packet-out under one frame, a changed command sent at once | ~0.2 s video pipeline | ffmpeg pipe / 1-thread OpenCV: ~100 ms glass-to-loop on a local stream (OpenCV default: 615 ms); PC share 8.5 ms median, 15 ms p95 |
-| NFR-4 Safety | Car stops on exit, error, lost lane (after timeout) and stream loss (dead-man switch after 0.5 s without a new command); never reverses; stopping twice is harmless | — | FR-6, FR-8, `test_rc_stop_can_be_called_twice` |
+| NFR-4 Safety | Car stops on exit, error, lost lane (after timeout) and stream loss (dead-man switch after 0.5 s without a new command); the autopilot never reverses (reverse only by hand in the cockpit's MANUAL mode, mirrored below 0x80, never below 0x60, cancelled by AUTO / E-STOP / focus loss); stopping twice is harmless | — | FR-6, FR-8, `test_rc_stop_can_be_called_twice`, `test_manual_reverse.py` |
 | NFR-5 Simplicity (KISS) | Install with `pip install -r requirements.txt` (OpenCV, NumPy, imageio-ffmpeg, pytest); no GPU, no ML training data | ≤ 4 dependencies | 4 (imageio-ffmpeg optional) |
 | NFR-6 Modularity (OOP) | Every stage sits behind an abstract interface and is injected into the loop | 4 ABCs | implemented |
-| NFR-7 Testability | Headless automated tests cover every module | pytest | 312 tests (2 cockpit-window smoke tests need a display) |
+| NFR-7 Testability | Headless automated tests cover every module | pytest | 334 tests (2 cockpit-window smoke tests need a display) |
 | NFR-8 Portability | Windows / macOS / Linux, Python ≥ 3.9 | — | developed on Windows, Python 3.13 |
 | NFR-9 Reproducibility | Simulator runs and noise are deterministic for a given seed | — | `test_noise_is_reproducible_and_bounded` |
 

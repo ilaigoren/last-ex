@@ -30,9 +30,11 @@ class _Car(CarActuator):
 
     def __init__(self, low=0x94, high=0x98):
         self.sent, self.range, self.range_calls = [], (low, high), 0
+        self.reverse_allowed = []  # allow_reverse of every send_command
 
-    def send_command(self, command):
+    def send_command(self, command, allow_reverse=False):
         self.sent.append(command)
+        self.reverse_allowed.append(allow_reverse)
 
     def stop(self):
         self.sent.append("stop()")
@@ -207,7 +209,7 @@ def test_on_screen_hold_buttons_drive_like_the_keys():
     cockpit.button_release("forward")
     assert car.sent[-1] == STOP_CMD
     with pytest.raises(ValueError):
-        cockpit.button_press("reverse")
+        cockpit.button_press("backflip")
 
 
 def test_a_drive_key_in_auto_takes_over():

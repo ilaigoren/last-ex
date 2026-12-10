@@ -12,7 +12,11 @@ class CarActuator(ABC):
 
     @abstractmethod
     def send_command(self, command: ControlCommand) -> None:
-        """Apply steering/throttle. Must be fast (called every frame)."""
+        """Apply steering/throttle. Must be fast (called every frame).
+
+        Actuators that support the cockpit's MANUAL reverse also take ``allow_reverse=False``;
+        only the cockpit passes True, and only for a ``ControlCommand.reverse`` command. The
+        driving loop calls ``send_command(command)``, so the autopilot can never reverse."""
 
     @abstractmethod
     def stop(self) -> None:

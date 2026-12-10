@@ -28,7 +28,9 @@ class MockActuator(CarActuator):
         self.history: List[ControlCommand] = []
         self.stopped = False
 
-    def send_command(self, command: ControlCommand) -> None:
+    def send_command(self, command: ControlCommand, allow_reverse: bool = False) -> None:
+        if command.speed < 0.0 and not (allow_reverse and command.reversing):
+            command = ControlCommand(command.wheel, 0.0)  # like the real car: no opt-in, no reverse
         self.history.append(command)
 
     def stop(self) -> None:
@@ -46,7 +48,9 @@ class SimActuator(CarActuator):
     def __init__(self, simulator: FPVSimulator) -> None:
         self.sim = simulator
 
-    def send_command(self, command: ControlCommand) -> None:
+    def send_command(self, command: ControlCommand, allow_reverse: bool = False) -> None:
+        if command.speed < 0.0 and not (allow_reverse and command.reversing):
+            command = ControlCommand(command.wheel, 0.0)  # reverse not allowed here: stop
         self.sim.apply_command(command)
 
     def stop(self) -> None:
@@ -66,6 +70,10 @@ CHECKSUM_INPUT_OFFSETS = (9, 10, 11)
 CENTER = 0x80
 THROTTLE_STOP = 0x80
 THROTTLE_FULL = 0xFF
+# MANUAL reverse only (cockpit S / Down): the forward range mirrored below 0x80, never past this
+# floor (0x80 - 0x20). The starter code's "gentle backward" is 0x76 (its gentle forward: 0x8A);
+# on this car forward needs 0x94 to move, so the default range 0x94..0x98 mirrors to 0x6C..0x68.
+REVERSE_FLOOR = 0x60
 # Real-track defaults from the real runs (outputs/live, Dec 2026). Every Speed > 0 % is mapped
 # into [DEFAULT_MIN_THROTTLE, DEFAULT_MAX_THROTTLE] (deadzone compensation). The second run
 # crawled at 0x94 (its --min-throttle) and stalled under full steering load, hence the steering
@@ -145,13 +153,18 @@ def build_packet(steering: int, throttle: int) -> bytes:
     return bytes(packet)
 
 
-def command_to_bytes(command: ControlCommand, config: RCConfig) -> tuple:
+def command_to_bytes(command: ControlCommand, config: RCConfig, allow_reverse: bool = False) -> tuple:
     """Map a command onto the car's steering and throttle bytes.
 
     Wheel 50 % (straight) -> steer_center (0x80), 0 % (full left) -> steer_left (0x40),
     100 % (full right) -> steer_right (0xC0); linear on each side of the center.
     Speed <= 0 -> 0x80 (stop); Speed in (0, 100] -> linearly into [min_throttle, max_throttle],
     so a slowed-down curve still gets enough throttle to overcome the motor's stiction.
+
+    Reverse is MANUAL-only and needs both opt-ins: a ``ControlCommand.reverse`` command
+    (``manual_reverse``) AND ``allow_reverse=True`` from the caller. Then Speed -1..-100 % mirrors
+    the forward range below 0x80 (``0x80 - (byte - 0x80)``, steering boost included), never below
+    ``REVERSE_FLOOR`` (0x60). Without both, the result is the same as before: >= 0x80.
     """
     wheel = -command.wheel if config.invert_steering else command.wheel
     full = config.steer_right if wheel >= 0 else config.steer_left
@@ -164,18 +177,26 @@ def command_to_bytes(command: ControlCommand, config: RCConfig) -> tuple:
         steering = config.steer_center + abs(wheel) / 100.0 * span
     low, high = sorted((config.steer_left, config.steer_right))
     steering = clamp(round(steering), max(low, 0), min(high, 0xFF))
+    if command.speed < 0 and allow_reverse and getattr(command, "reversing", False):
+        mirrored = _forward_throttle(abs(command.speed), command.wheel, config)
+        return int(steering), int(max(REVERSE_FLOOR, THROTTLE_STOP - (mirrored - THROTTLE_STOP)))
     if command.speed <= 0:
         return int(steering), THROTTLE_STOP
+    return int(steering), _forward_throttle(command.speed, command.wheel, config)
+
+
+def _forward_throttle(speed: float, wheel: float, config: RCConfig) -> int:
+    """Throttle byte for Speed ``speed`` > 0 %: always 0x80 < byte <= 0xFF."""
     # RCConfig validates the range, but clamp again so even a config edited after creation can
     # never produce a byte below STOP (reverse) or above 0xFF, and min never exceeds max.
     high = int(clamp(config.max_throttle, THROTTLE_STOP, THROTTLE_FULL))
     low = int(clamp(config.min_throttle, THROTTLE_STOP, high))
-    throttle = low + min(command.speed, 100.0) / 100.0 * (high - low)
+    throttle = low + min(speed, 100.0) / 100.0 * (high - low)
     throttle = clamp(round(throttle), low, high)
     boost = int(clamp(getattr(config, "steer_throttle_boost", 0), 0, 0x20))
     if boost:  # on top of the range (steering friction), never above 0xFF
-        throttle = min(THROTTLE_FULL, throttle + int(round(boost * min(abs(command.wheel), 100.0) / 100.0)))
-    return int(steering), int(throttle)
+        throttle = min(THROTTLE_FULL, throttle + int(round(boost * min(abs(wheel), 100.0) / 100.0)))
+    return int(throttle)
 
 
 class ByteMappedSimActuator(CarActuator):
@@ -193,20 +214,22 @@ class ByteMappedSimActuator(CarActuator):
         self._lock = threading.Lock()
         self._bytes = (self.config.steer_center, THROTTLE_STOP)
         self._command: Optional[ControlCommand] = None
+        self._allow_reverse = False
 
     def _apply(self, command: ControlCommand) -> None:
-        self._bytes = command_to_bytes(command, self.config)
+        self._bytes = command_to_bytes(command, self.config, self._allow_reverse)
         speed = (self._bytes[1] - THROTTLE_STOP) * 100.0 / (THROTTLE_FULL - THROTTLE_STOP)
-        self.sim.apply_command(ControlCommand(command.wheel, speed))
+        # a byte below 0x80 only comes from an allowed MANUAL reverse: drive backward
+        self.sim.apply_command(ControlCommand(command.wheel, speed, manual_reverse=speed < 0.0))
 
-    def send_command(self, command: ControlCommand) -> None:
+    def send_command(self, command: ControlCommand, allow_reverse: bool = False) -> None:
         with self._lock:
-            self._command = command
+            self._command, self._allow_reverse = command, allow_reverse
             self._apply(command)
 
     def stop(self) -> None:
         with self._lock:
-            self._command = None
+            self._command, self._allow_reverse = None, False
             self._bytes = (self.config.steer_center, THROTTLE_STOP)
             self.sim.apply_command(ControlCommand.stop())
 
@@ -255,6 +278,7 @@ class RCActuator(CarActuator):
         self._lock = threading.Lock()
         self._packet = self.STOP_PACKET
         self._command: Optional[ControlCommand] = None  # last command, re-mapped on a range change
+        self._allow_reverse = False                     # ... and whether it was a MANUAL reverse
         self._bytes = (self.config.steer_center, THROTTLE_STOP)  # (steering, throttle) of _packet
         self._last_command = time.monotonic()
         self._sent_packet: Optional[bytes] = None  # the last packet that went out
@@ -294,14 +318,16 @@ class RCActuator(CarActuator):
                 wait = self._sent_at + period - time.monotonic()
             time.sleep(min(period, max(0.001, wait)))  # wake when the keep-alive is next due
 
-    def send_command(self, command: ControlCommand) -> None:
+    def send_command(self, command: ControlCommand, allow_reverse: bool = False) -> None:
+        """Send ``command`` (see the class docstring). ``allow_reverse``: MANUAL reverse only (the
+        cockpit); the driving loop never passes it, so the autopilot can only send >= 0x80."""
         if self._closed:
             return
         with self._lock:  # same lock as set_throttle_range: the mapping and packet stay consistent
-            self._bytes = command_to_bytes(command, self.config)
+            self._bytes = command_to_bytes(command, self.config, allow_reverse)
             packet = build_packet(*self._bytes)
             self._packet = packet
-            self._command = command
+            self._command, self._allow_reverse = command, allow_reverse
             self._last_command = time.monotonic()
             if packet != self._sent_packet:  # new bytes (or after a watchdog stop): send now
                 self._transmit(packet, self._last_command)
@@ -333,7 +359,7 @@ class RCActuator(CarActuator):
             new_max = self.config.max_throttle if max_throttle is None else max_throttle
             self.config = replace(self.config, min_throttle=new_min, max_throttle=new_max)  # validates
             if self._command is not None and not self._closed:
-                self._bytes = command_to_bytes(self._command, self.config)
+                self._bytes = command_to_bytes(self._command, self.config, self._allow_reverse)
                 self._packet = build_packet(*self._bytes)
             return self.config.min_throttle, self.config.max_throttle
 
@@ -348,6 +374,7 @@ class RCActuator(CarActuator):
         stop_packet = self.STOP_PACKET
         with self._lock:
             self._packet = stop_packet
+            self._command, self._allow_reverse = None, False
             self._bytes = (self.config.steer_center, THROTTLE_STOP)
         self._running = False
         if self._thread.is_alive():

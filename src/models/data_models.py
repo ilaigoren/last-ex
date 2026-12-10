@@ -63,7 +63,12 @@ class ControlCommand:
     """Steering and throttle in human-friendly percentages.
 
     Values are clamped on construction, so a ControlCommand can never ask for
-    more than full lock or for reverse driving.
+    more than full lock or for reverse driving: a negative speed becomes 0 (stop).
+
+    The only exception is the cockpit's MANUAL reverse (``ControlCommand.reverse``), which sets
+    ``manual_reverse``; only then may ``speed`` be negative (down to -100). The controller never
+    sets it, and an actuator still sends reverse only when the caller also passes
+    ``allow_reverse=True`` (see ``actuators.command_to_bytes``), which only MANUAL mode does.
 
     ``wheel`` is signed (easy steering math: 0 = straight). People see the
     assignment's scale instead, ``wheel_percent``: 0 % = full left,
@@ -71,11 +76,13 @@ class ControlCommand:
     """
 
     wheel: float  # -100 (full left) .. 0 (straight) .. +100 (full right)
-    speed: float  # 0 (stop) .. 100 (full forward)
+    speed: float  # 0 (stop) .. 100 (full forward); -100 .. 0 only with manual_reverse
+    manual_reverse: bool = False  # set only by the cockpit's MANUAL reverse (S / Down / the down button)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "wheel", clamp(float(self.wheel), -WHEEL_LIMIT, WHEEL_LIMIT))
-        object.__setattr__(self, "speed", clamp(float(self.speed), 0.0, SPEED_LIMIT))
+        low = -SPEED_LIMIT if self.manual_reverse else 0.0
+        object.__setattr__(self, "speed", clamp(float(self.speed), low, SPEED_LIMIT))
 
     @property
     def wheel_percent(self) -> float:
@@ -89,6 +96,15 @@ class ControlCommand:
     @classmethod
     def stop(cls) -> "ControlCommand":
         return cls(wheel=0.0, speed=0.0)
+
+    @classmethod
+    def reverse(cls, wheel: float, speed: float) -> "ControlCommand":
+        """MANUAL reverse at ``|speed|`` % (cockpit only; the controller never builds one)."""
+        return cls(wheel=wheel, speed=-abs(speed), manual_reverse=True)
+
+    @property
+    def reversing(self) -> bool:
+        return self.manual_reverse and self.speed < 0.0
 
 
 @dataclass

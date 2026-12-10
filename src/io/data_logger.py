@@ -9,7 +9,8 @@ CSV format (one row per processed frame, synchronised with the videos):
 * ``time``  - seconds on the source timeline (video time / sim time / live wall time)
 * ``frame`` - frame index, identical to the frame number in both videos
 * ``wheel`` - steering in % (0 = full left, 50 = straight, 100 = full right)
-* ``speed`` - throttle in % (0 = stop, 100 = full forward; never negative)
+* ``speed`` - throttle in % (0 = stop, 100 = full forward; negative only while the cockpit's
+  MANUAL reverse drives, -100 = full reverse - never from the autopilot)
 
 Videos are small, web-playable H.264 capped at 960 px wide (see ``video_writer``),
 with exactly one video frame per CSV row in both files.
