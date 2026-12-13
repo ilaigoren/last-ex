@@ -83,6 +83,7 @@ class PIDConfig:
     pulse_on_s: float = 0.0
     pulse_off_s: float = 0.0          # 0 = no pulsing
     pulse_from_slow: float = 0.5
+    curve_gain: float = 0.0           # Wheel % per unit of detection.curvature (0 = off)
 
 
 class PIDController(Controller):
@@ -148,6 +149,10 @@ class PIDController(Controller):
         if cfg.progressive_gain > 0.0:
             p_term *= 1.0 + cfg.progressive_gain * abs(error)
         target = p_term + cfg.ki * self._integral + cfg.kd * derivative
+        if cfg.curve_gain > 0.0:
+            # Feed-forward for a sharp turn the detector sees coming (a border running sideways):
+            # the offsets alone say "stay on the line" until the car is already in the corner.
+            target += cfg.curve_gain * detection.curvature
         target = clamp(target, -WHEEL_LIMIT, WHEEL_LIMIT)
         max_step = cfg.max_wheel_rate * dt
         self._wheel = clamp(target, self._wheel - max_step, self._wheel + max_step)
@@ -158,7 +163,8 @@ class PIDController(Controller):
         if cfg.curve_slow_full > cfg.curve_slow_from:
             # The lane ahead bends (far point off-center, or pointing away from the near one):
             # slow down now, not once the car already steers hard.
-            curve = max(abs(detection.lookahead_offset), abs(detection.lookahead_offset - detection.offset))
+            curve = max(abs(detection.lookahead_offset), abs(detection.lookahead_offset - detection.offset),
+                        abs(detection.curvature))
             if cfg.glitch_filter:
                 self._curves.append(curve)
                 if len(self._curves) == 3:
@@ -221,6 +227,19 @@ def live_pid_config() -> PIDConfig:
     throttle at 0x95 and restores the third run's +4 boost, so full lock gets 0x99 again (+6 went
     off the track more often in the checker whenever the real steering load is lower than modelled).
 
+    Fifth run (low-latency pipeline, light track, outputs/live): straights improved but the car
+    never turned into the 90-degree corners: the far point was a straight line fit through the
+    dashes, so a corner only showed once the car was in it, and the car (riding right of the
+    dashes) kept steering left at 80-90 % speed. The light-track corridor tracker now reports a
+    turn signal (``curvature``, a lane border running sideways ahead, stronger the nearer it is);
+    ``curve_gain`` 100 turns that into feed-forward steering (full lock at curvature >= ~0.9) on
+    top of the TRUE offset / lookahead error, and it also triggers the curve slow-down. Replayed
+    on that run's video the commanded wheel now reaches 90-100 % right in three of the four
+    corners (79 % in the one the car entered 0.9 lane-widths wide) within 1-5 frames of the bend
+    first being seen, instead of steering left; on the straights between them the turn signal
+    stays at zero, so they are unchanged. Off by default (``PIDConfig``): the simulator and the
+    dark track never report a curvature.
+
     Second run: the pulse throttle of the first preset made the car crawl and stall under steering
     load, so the car drives continuously in curves, steers progressively harder in bends, and rides
     out dropouts of up to 0.4 s at a crawl.
@@ -233,6 +252,7 @@ def live_pid_config() -> PIDConfig:
     return PIDConfig(
         kp=58.0, ki=29.0, kd=25.0,        # third run's P (progressive below), I cancels the pull, damped D
         near_weight=0.5, far_weight=0.5,  # far point = earlier turn-in, near point = still corrects when wide
+        curve_gain=100.0,                 # turn feed-forward from the light-track corridor (fifth run)
         max_wheel_rate=600.0,
         progressive_gain=0.7,             # small errors calm, a real bend reaches full lock sooner
         max_speed=100.0, min_speed=25.0,  # 100 % -> --max-throttle, sharp curve -> 1/4 above --min-throttle

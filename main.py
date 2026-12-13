@@ -1,6 +1,7 @@
 """Autonomous FPV RC car - command line entry point.
 
     python main.py video-overlay --input videos/2026110811243200.mp4
+    python main.py video-overlay --input outputs/live/original.mp4 --live-preset --track-theme light --out outputs/live_replay
     python main.py simulate --track oval --display
     python main.py simulate --track playmat --gui        # cockpit: AUTO / MANUAL / E-STOP, live throttle
     python main.py benchmark
@@ -86,17 +87,51 @@ def print_summary(stats: LoopStats, out_dir: str | None, source_fps: float) -> N
         print(f"outputs          : {out_dir}/original.mp4, overlay.mp4, log.csv")
 
 
+class ReplayDiagnostics:
+    """``diagnostics.csv`` for ``video-overlay --live-preset``: what the detector reported and the
+    controller commanded per frame (a recorded live run replayed offline, no car involved)."""
+
+    COLUMNS = ("time", "frame", "found", "confidence", "offset", "lookahead", "curvature", "wheel", "speed",
+               "vision_ms", "control_ms")
+
+    def __init__(self, path: Path, timing=dict) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._file = open(path, "w", encoding="utf-8", newline="")
+        self._file.write(",".join(self.COLUMNS) + "\n")
+        self.timing = timing
+
+    def __call__(self, packet, detection, command) -> None:
+        t = self.timing()
+        self._file.write(f"{packet.timestamp:.3f},{packet.index},{int(detection.found)},{detection.confidence:.2f},"
+                         f"{detection.offset:.3f},{detection.lookahead_offset:.3f},{detection.curvature:.3f},"
+                         f"{command.wheel_percent:.1f},{command.speed:.1f},{t.get('vision_ms', 0.0):.2f},"
+                         f"{t.get('control_ms', 0.0):.2f}\n")
+
+    def close(self) -> None:
+        self._file.close()
+
+
 def cmd_video_overlay(args: argparse.Namespace) -> None:
     # Load the configs first: a typo in --vision-config / --pid must not truncate an existing log.csv.
-    detector = CVLaneDetector(load_vision(args))
-    controller = PIDController(load_pid(args.pid))
+    live = getattr(args, "live_preset", False)
+    detector = CVLaneDetector(load_vision(args, LaneDetectorConfig(**LIVE_CAMERA) if live else None))
+    controller = PIDController(load_pid(args.pid, live_pid_config() if live else None))
     source = FileVideoSource(args.input, max_frames=args.max_frames)
     out_dir = args.out or str(Path("outputs") / Path(args.input).stem)
+    if live and Path(out_dir).resolve() == Path(args.input).resolve().parent:
+        raise SystemExit("error: --live-preset would overwrite the recorded run next to --input; pass --out")
     logger = DataLogger(out_dir, fps=source.get_fps(), video_scale=args.video_scale)
+    diagnostics = ReplayDiagnostics(Path(out_dir) / "diagnostics.csv") if live else None
     loop = AutonomousLoop(source, detector, controller, MockActuator(),
-                          OverlayRenderer(), logger, display=args.display)
+                          OverlayRenderer(), logger, display=args.display, on_frame=diagnostics)
+    if diagnostics is not None:
+        diagnostics.timing = lambda: loop.timing
     print(f"processing {args.input} ({source.frame_count()} frames @ {source.get_fps():.2f} fps) ...")
-    stats = loop.run()
+    try:
+        stats = loop.run()
+    finally:
+        if diagnostics is not None:
+            diagnostics.close()
     print_summary(stats, out_dir, source.get_fps())
     print(f"track theme      : {detector.theme_summary()}")
 
@@ -323,6 +358,10 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--track-theme", choices=THEMES,
                    help="dark = navy road + white dashes, light = white road + black dashes, "
                         "auto = decide from the first second (default; a --vision-config keeps its own)")
+    v.add_argument("--live-preset", action="store_true",
+                   help="replay a recorded live run (e.g. outputs/live/original.mp4) with the real car's camera "
+                        "and controller settings ('live' mode) and also write diagnostics.csv; needs --out "
+                        "when the default folder would be the run's own")
     v.set_defaults(func=cmd_video_overlay)
 
     s = sub.add_parser("simulate", help="drive the simulated car")

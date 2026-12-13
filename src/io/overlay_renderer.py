@@ -7,6 +7,10 @@ to the car and written to log.csv are untouched. "LANE LOST" appears at once.
 
 The green steering arrow is smoothed the same way (display only): its angle is an
 exponential moving average of the commanded wheel, so it glides instead of twitching.
+
+On the light track the detector also reports the two lane borders: they are drawn as thin
+rails (left cyan, right green) with a faint fill of the lane between them. With no borders
+(the dark track, the simulator) the frame is drawn exactly as before.
 """
 
 from __future__ import annotations
@@ -23,14 +27,19 @@ YELLOW = (0, 255, 255)
 WHITE = (255, 255, 255)
 RED = (40, 40, 230)
 GREEN = (60, 200, 60)
+CYAN = (255, 230, 0)
+RAIL_GREEN = (90, 230, 120)
 
 
 class OverlayRenderer:
     """Turns (frame, detection, command) into the annotated overlay frame."""
 
     def __init__(self, show_roi: bool = True, hud_refresh_frames: int = 5,
-                 arrow_smoothing_alpha: float = 0.20) -> None:
+                 arrow_smoothing_alpha: float = 0.20, show_rails: bool = True,
+                 corridor_fill_alpha: float = 0.14) -> None:
         self.show_roi = show_roi
+        self.show_rails = show_rails
+        self.corridor_fill_alpha = float(np.clip(corridor_fill_alpha, 0.0, 1.0))
         self.arrow_smoothing_alpha = float(np.clip(arrow_smoothing_alpha, 0.01, 1.0))
         self.arrow_wheel: Optional[float] = None  # smoothed wheel (-100..100) the arrow shows
         self.hud_refresh_frames = max(1, hud_refresh_frames)
@@ -67,6 +76,9 @@ class OverlayRenderer:
         if self.show_roi and detection.roi_top > 0:
             cv2.line(out, (0, detection.roi_top), (w, detection.roi_top), (200, 200, 200), max(1, thick // 3))
 
+        if self.show_rails and detection.found:
+            out = self._draw_rails(out, detection, max(1, thick // 2))
+
         # Drawn also for a few frames after the lane is lost (the detector holds the last line).
         if len(detection.center_points) >= 2:
             pts = np.array(detection.center_points, np.int32).reshape(-1, 1, 2)
@@ -98,3 +110,29 @@ class OverlayRenderer:
             org = (int(18 * s), int(8 * s) + line_h * len(lines) + small_h * (i + 1) - int(2 * s))
             cv2.putText(out, text, org, font, scale * 0.62, WHITE, 1, cv2.LINE_AA)
         return out
+
+    def _draw_rails(self, out: np.ndarray, detection: DetectionResult, thick: int) -> np.ndarray:
+        """Left / right lane borders, and a faint fill between their along-the-lane parts."""
+        left, right = detection.left_points, detection.right_points
+        if self.corridor_fill_alpha > 0.0 and len(left) >= 2 and len(right) >= 2:
+            lp, rp = _ahead(left), _ahead(right)
+            if len(lp) >= 2 and len(rp) >= 2:
+                poly = np.array(list(lp) + list(rp)[::-1], np.int32).reshape(-1, 1, 2)
+                layer = out.copy()
+                cv2.fillPoly(layer, [poly], CYAN, cv2.LINE_AA)
+                out = cv2.addWeighted(layer, self.corridor_fill_alpha, out, 1.0 - self.corridor_fill_alpha, 0)
+        for pts, color in ((left, CYAN), (right, RAIL_GREEN)):
+            if len(pts) >= 2:
+                cv2.polylines(out, [np.array(pts, np.int32).reshape(-1, 1, 2)], False, color, thick, cv2.LINE_AA)
+        return out
+
+
+def _ahead(points: Sequence[Tuple[int, int]]) -> Sequence[Tuple[int, int]]:
+    """The leading points that keep moving up the image (the border along the lane, without the
+    sideways run at a corner), so the fill polygon does not fold over itself."""
+    out = [points[0]]
+    for p in points[1:]:
+        if p[1] >= out[-1][1]:
+            break
+        out.append(p)
+    return out

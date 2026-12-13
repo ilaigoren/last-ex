@@ -62,6 +62,8 @@ import numpy as np
 
 from src.interfaces.lane_detector import LaneDetector
 from src.models.data_models import DetectionResult
+from src.vision.corridor_tracker import (AMBIGUOUS, DASH, NONE, CorridorGeometry, CorridorTracker, RailSmoother,
+                                         SignalFilter, Trace, classify_blobs, extract_thin_lines)
 
 
 @dataclass
@@ -181,6 +183,46 @@ class LaneDetectorConfig:
     # also lets pieces of the mat border pass (mat beside them along the border, floor beyond).
     light_perpendicular_dash_test: bool = False
 
+    # ---- light theme: three-line corridor tracker (src/vision/corridor_tracker.py). Off = the
+    # dash-only light detector above (kept for comparison / regression).
+    light_corridor: bool = True
+    corridor_line_kernel: int = 11        # black-hat window: dark strokes thinner than this are lines
+    corridor_min_contrast: int = 18       # a line is at least this much darker than the white around it
+    # A corner's far sideways line can be 1 px and blurred (black-hat 7-19 on the live run): where a
+    # border ends early, a sideways ridge this strong (and 3x the sheet's noise) still counts.
+    corridor_faint_contrast: float = 6.0
+    corridor_rel_contrast: float = 0.22   # ...and at least this fraction of that white level
+    # The white around a line must reach this share of the ROI's bright level: the floor beyond the
+    # sheet is ~0.3-0.55x, the sheet's own vignetted corners ~0.6x (live run).
+    corridor_sheet_fraction: float = 0.55
+    # A turning border must have sheet (V >= this * p90) just above AND below it; the far edge
+    # of the sheet (floor or wall beyond) is a long sideways dark line too.
+    corridor_sweep_sheet: float = 0.65
+    # More line pixels than this share of the ROI = a textured floor / carpet (22-30 %), not the
+    # sheet (2-10 %): lost.
+    corridor_max_line_density: float = 0.15
+    corridor_row_step: int = 2            # scanline spacing in ROI rows
+    corridor_dash_len: float = 4.0        # image length of a dash: base + per_d2 * depth^2 (px)
+    corridor_dash_len_per_d2: float = 0.0055
+    corridor_min_rows: int = 4            # scanlines that must see the corridor
+    corridor_memory_frames: int = 8       # last frame's line guides the next for this long
+    corridor_coast_frames: int = 2        # a lost frame right after a steady lane repeats it
+    corridor_geometry_rate: float = 0.3   # how fast the learned half-widths follow a new frame
+    # Focal length in process pixels (~100 deg horizontal view at 320 px): only scales how far
+    # ahead along the ground the lookahead point sits (see _along_path).
+    corridor_focal_px: float = 130.0
+    # Turn signal (curvature): a border running sideways at depth ratio q (turn row's depth /
+    # the bottom row's, 1 = at the car) gives turn_min at q <= turn_far, rising to 1 at turn_near.
+    corridor_turn_far: float = 0.12
+    corridor_turn_near: float = 0.45
+    corridor_turn_min: float = 0.35
+    # Control-value filters: EMA weight of a new frame; jumps beyond the gate wait one frame.
+    corridor_offset_alpha: float = 0.65
+    corridor_lookahead_alpha: float = 0.55
+    corridor_gate: float = 0.35
+    corridor_turn_attack: float = 0.75
+    corridor_turn_release: float = 0.3
+
     # --------------------------------------------------- save / load (calibrate mode)
     def save(self, path: str) -> None:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -267,6 +309,10 @@ class CVLaneDetector(LaneDetector):
         self._theme_votes = [0, 0]  # auto: frames that looked (dark, light)
         self._theme_abstained = 0   # auto: frames that showed no mat (did not vote)
         self._frame_theme = cfg.track_theme if cfg.track_theme != "auto" else "dark"
+        k = max(3, int(cfg.corridor_line_kernel))
+        self._line_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (k, k))
+        self._sheet_h_kernel = np.ones((1, cfg.dash_vertical_bridge_px), np.uint8)
+        self._reset_corridor()
 
     def reset(self) -> None:
         self._width_slope = self.config.width_slope
@@ -275,6 +321,21 @@ class CVLaneDetector(LaneDetector):
         self._drawn = ()
         self._lost_frames = 0
         self._jump_frames = 0
+        self._reset_corridor()
+
+    def _reset_corridor(self) -> None:
+        """State of the light-track corridor tracker (geometry, last line, filters)."""
+        cfg = self.config
+        self._corridor: Optional[CorridorTracker] = None  # built on the first light frame (needs h)
+        self._corridor_line: Optional[np.ndarray] = None  # last trace (row, center x), bottom -> top
+        self._corridor_age = 10 ** 6       # frames since the corridor was last found
+        self._corridor_coasted = 0
+        self._corridor_last: Optional[DetectionResult] = None
+        self._filters = (SignalFilter(cfg.corridor_offset_alpha, cfg.corridor_gate),
+                         SignalFilter(cfg.corridor_lookahead_alpha, cfg.corridor_gate),
+                         SignalFilter(cfg.corridor_turn_attack, 0.3, release=cfg.corridor_turn_release))
+        self._rails = (RailSmoother(), RailSmoother())
+        self.corridor_debug: dict = {}  # last frame's trace / sweeps (tests, diagnostics)
 
     # ------------------------------------------------------------------ public
     @property
@@ -308,7 +369,10 @@ class CVLaneDetector(LaneDetector):
     def detect(self, frame: np.ndarray) -> DetectionResult:
         cfg = self.config
         h0, w0 = frame.shape[:2]
-        masks = self._masks(frame)
+        hsv, y0, h, w = self._prepare(frame)
+        if self._frame_theme == "light" and cfg.light_corridor:
+            return self._detect_corridor(hsv, y0, h, w, frame.shape)
+        masks = self._masks_from(hsv, y0, h, w)
         mask, y0 = masks.road, masks.roi_top
         rh, w = mask.shape
         scale = w0 / float(w)
@@ -386,8 +450,338 @@ class CVLaneDetector(LaneDetector):
             roi_top=roi_top_px,
         )
 
+    # ----------------------------------------------------- light: corridor tracker
+    def _detect_corridor(self, hsv: np.ndarray, y0: int, h: int, w: int, shape) -> DetectionResult:
+        """Light track: left border + dashed center + right border (see corridor_tracker.py)."""
+        cfg = self.config
+        h0, w0 = shape[:2]
+        scale = w0 / float(w)
+        roi_top_px = int(round(y0 * scale))
+        rh = hsv.shape[0]
+        if rh < 4:
+            return self._corridor_lost(roi_top_px, hard=True)
+        if self._corridor is None:
+            self._corridor = CorridorTracker(CorridorGeometry.prior(
+                cfg.width_slope, cfg.horizon * h - y0, rate=cfg.corridor_geometry_rate))
+        tracker = self._corridor
+        geo = tracker.geometry
+
+        # Not standing on the sheet (walls, hands, the floor): the same white gate as before.
+        lower = np.array(cfg.light_lower)
+        val = hsv[..., 2]
+        if cfg.light_relative_value > 0.0:
+            lower[2] = max(int(lower[2]), int(cfg.light_relative_value * np.percentile(val, 90)))
+        light = cv2.morphologyEx(cv2.inRange(hsv, lower, np.array(cfg.light_upper)), cv2.MORPH_OPEN,
+                                 self._open_kernel)
+        if cv2.countNonZero(light) < cfg.light_min_road_fraction * light.size:
+            return self._corridor_lost(roi_top_px, hard=True)
+        line, depth = extract_thin_lines(val, self._line_kernel, cfg.corridor_min_contrast,
+                                         cfg.corridor_rel_contrast, cfg.corridor_sheet_fraction)
+        line_u8 = line.astype(np.uint8)
+        if cv2.countNonZero(line_u8) > cfg.corridor_max_line_density * line.size:
+            return self._corridor_lost(roi_top_px, hard=True)  # carpet / textured floor
+        n, labels, stats, centroids = cv2.connectedComponentsWithStats(line_u8, connectivity=8)
+        horizon_y = y0 + geo.horizon_row  # absolute process rows
+        kinds = classify_blobs(stats, centroids, y0, horizon_y, cfg.corridor_dash_len,
+                               cfg.corridor_dash_len_per_d2, cfg.dash_min_area + 2)
+        if n > 1:
+            # A center dash lies inside the lane: white sheet on both sides of it (left/right, or
+            # above/below for a sideways lane). Texture specks on the floor beside the sheet are
+            # dash-sized too, but the floor is not "white" (the gate above), so they are demoted.
+            vp = cfg.dash_vertical_bridge_px
+            on_right = cv2.dilate(light, self._sheet_h_kernel, anchor=(0, 0)) > 0
+            on_left = cv2.dilate(light, self._sheet_h_kernel, anchor=(vp - 1, 0)) > 0
+            below = cv2.dilate(light, self._vbridge_kernel, anchor=(0, 0)) > 0
+            above = cv2.dilate(light, self._vbridge_kernel, anchor=(0, vp - 1)) > 0
+            area = np.maximum(stats[:, cv2.CC_STAT_AREA], 1)
+            if cfg.light_perpendicular_dash_test:
+                # Sheet ACROSS the dash (live preset): beside a dash running up the image, above and
+                # below one running sideways. Any two opposite sides let dark blobs against a white
+                # wall or ceiling (people, window frames) pass as dashes.
+                lr = np.bincount(labels[line], weights=(on_left & on_right)[line], minlength=n) / area
+                ab = np.bincount(labels[line], weights=(above & below)[line], minlength=n) / area
+                upright = stats[:, cv2.CC_STAT_HEIGHT] >= stats[:, cv2.CC_STAT_WIDTH]
+                share = np.where(upright, lr, ab)
+            else:
+                inside = ((on_left & on_right) | (above & below))[line]
+                share = np.bincount(labels[line], weights=inside, minlength=n) / area
+            kinds[(kinds == DASH) & (share < cfg.dash_min_on_road_fraction)] = AMBIGUOUS
+
+        # Scanline crossings: short runs only (a line crossing the row); a line running sideways
+        # makes a long run and is left to the sweep / dash-chain steps.
+        rows = np.arange(rh - 1, -1, -max(1, cfg.corridor_row_step))
+        crossings = []
+        for r, runs in zip(rows.tolist(), self._runs_per_row(line_u8[rows])):
+            max_run = max(6.0, 0.6 * min(geo.hl(r), geo.hr(r)))
+            xs, ks, ls = [], [], []
+            for a, b in runs:
+                if b - a > max_run:
+                    continue
+                lab = int(labels[r, (a + b - 1) // 2])
+                if kinds[lab] == NONE:
+                    continue
+                xs.append((a + b - 1) / 2.0)
+                ks.append(int(kinds[lab]))
+                ls.append(lab)
+            crossings.append((xs, ks, ls))
+
+        fresh = self._corridor_age > cfg.corridor_memory_frames or self._corridor_line is None
+        trace = self._corridor_trace(rows, crossings, w, fresh)
+        if trace is None:
+            return self._corridor_lost(roi_top_px, hard=False)
+        tracker.learn(trace)
+
+        # Path: the traced center rows, then the dash chain beyond them (sideways dashes in a turn).
+        extent = np.hypot(stats[:, cv2.CC_STAT_WIDTH], stats[:, cv2.CC_STAT_HEIGHT])
+        accepted = ((kinds == DASH) | (kinds == AMBIGUOUS)) & (extent <= cfg.dash_max_length_fraction * w)
+        axes, elongation = self._blob_axes(labels, centroids)
+        masks = _Masks(light, accepted[labels], labels, centroids, accepted, y0, axes, elongation)
+        centers = [_Point(t.center, t.row, 1.0, t.dash is not None, None) for t in trace.rows]
+        start = max((i for i, c in enumerate(centers) if c.is_dash), default=len(centers) - 1)
+        used = {t.dash_label for t in trace.rows if t.dash_label}
+        chain = self._follow_dashes(masks, centers[:start + 1], used, horizon_y) if trace.n_dash_rows else []
+        noise = float(np.median(depth[::2, ::2]))  # the sheet's own texture in the black-hat
+        sweeps = tracker.sweeps(trace, labels, kinds, depth=depth,
+                                faint_level=max(cfg.corridor_faint_contrast, 3.0 * noise),
+                                sheet=val >= cfg.corridor_sweep_sheet * np.percentile(val, 90))
+        base = centers[:start + 1] if chain else centers
+        path = [(c.x, c.row) for c in base] + [(float(p[0]), float(p[1])) for p in chain]
+        if not chain and sweeps:
+            # No dashes visible past the bend: run on parallel to the border that turns, from
+            # the top of the trace (display, and the lookahead point for the controller).
+            sw = max(sweeps, key=lambda s: s.extent)
+            if len(sw.points):
+                top = np.array(path[-1])
+                shifted = sw.points - sw.points[0] + top + np.array([sw.direction * 3.0, 0.0])
+                path += [tuple(p) for p in shifted.tolist()]
+        path_arr = self._forward_only(np.array(path, float))
+
+        # ---- control values: TRUE lateral offset at the near row, and a lookahead taken ALONG the
+        # path (so a corner that turns sideways moves the lookahead point sideways too).
+        y_near = cfg.near_row * (rh - 1)
+        y_far = cfg.far_row * (rh - 1)
+        near_x = self._near_x(trace, y_near)
+        far_x = self._along_path(path_arr, near_x, y_near, y_far, geo.horizon_row, cfg.corridor_focal_px, w / 2.0)
+        half = w / 2.0
+        offset = float(np.clip((near_x - half) / half, -1.0, 1.0))
+        lookahead = float(np.clip((far_x - half) / half, -1.0, 1.0))
+        turn = self._turn_signal(sweeps, rh)
+        turn_raw = turn
+        offset = self._filters[0].update(offset)
+        lookahead = self._filters[1].update(lookahead)
+        turn = float(np.clip(self._filters[2].update(turn), -1.0, 1.0))
+
+        # ---- drawing: smooth yellow centerline from the bottom edge, and the two borders
+        curve = self._extend_to_bottom(self._arc_smooth(path_arr, cfg.draw_n_points), rh)
+        # The EMA blends last frame's line with this one; smoothing the blend again along its
+        # length removes the kinks it can leave when the corner's shape changes (display only).
+        smoothed = self._arc_smooth(self._smooth_drawn_line(curve, w), cfg.draw_n_points, sigma=3.0)
+        smoothed = np.clip(smoothed, [0, 0], [w - 1, rh - 1])
+        to_px = lambda pts: tuple((int(round(x * scale)), int(round((y + y0) * scale))) for x, y in pts)  # noqa: E731
+        points = to_px(smoothed[::-1])
+        self._drawn = points
+        left, right = self._rail_points(trace, sweeps)
+
+        n_rows = max(len(rows), 1)
+        support = sum((1.0 if t.dash is not None else 0.6) for t in trace.rows)
+        confidence = float(min(1.0, support / (0.4 * n_rows)))
+        self._corridor_line = np.array([(t.row, t.center) for t in trace.rows], float)
+        self._corridor_age = 0
+        self._corridor_coasted = 0
+        self.corridor_debug = {"trace": trace, "sweeps": sweeps, "chain": chain, "path": path_arr,
+                               "turn_raw": turn_raw, "geometry": geo}
+        result = DetectionResult(found=True, offset=offset, lookahead_offset=lookahead, confidence=confidence,
+                                 center_points=points, roi_top=roi_top_px, curvature=turn,
+                                 left_points=to_px(left), right_points=to_px(right))
+        self._corridor_last = result
+        return result
+
+    def _corridor_trace(self, rows: np.ndarray, crossings, w: int, fresh: bool) -> Optional[Trace]:
+        """Trace from last frame's line if there is one, else from the lowest dashes; None = lost."""
+        cfg = self.config
+        tracker = self._corridor
+        tried: List[Trace] = []
+        if not fresh:
+            prev = self._corridor_line
+            start = np.interp(rows, prev[::-1, 0], prev[::-1, 1])  # rows grow downward: sort ascending
+            trace = tracker.trace(rows.tolist(), crossings, start.tolist())
+            if self._corridor_ok(trace, fresh=False) and trace.consistent():
+                return trace  # the usual case: last frame's line continues, roles look right
+            tried.append(trace)
+        # Seeds: dash crossings on the lower rows, nearest the last line / image center first.
+        ref = float(self._corridor_line[0, 1]) if (not fresh and len(self._corridor_line)) else w / 2.0
+        seeds: List[float] = []
+        for xs, ks, _ in crossings[: max(1, int(0.7 * len(crossings)))]:
+            for x, k in zip(xs, ks):
+                if k == DASH and all(abs(x - s) > 10.0 for s in seeds):
+                    seeds.append(x)
+        seeds.sort(key=lambda x: abs(x - ref))
+        for x in seeds[:4]:
+            tried.append(tracker.trace(rows.tolist(), crossings, [x] * len(rows)))
+        good = [t for t in tried if self._corridor_ok(t, fresh=fresh)]
+        return max(good, key=Trace.score) if good else None
+
+    def _corridor_ok(self, trace: Trace, fresh: bool) -> bool:
+        """Enough of a corridor? A fresh start needs real dashes (a white sheet with two black
+        lines and no center line is not trusted) with every line in its role; a lane being tracked may bridge a dash gap
+        or a bend on its borders alone."""
+        cfg = self.config
+        if len(trace.rows) < cfg.corridor_min_rows:
+            return False
+        dashes = len(trace.dash_labels)
+        borders = trace.n_left + trace.n_right
+        if fresh:
+            horizon = self._corridor.geometry.horizon_row
+            near = horizon + 0.35 * (trace.rows[0].row - horizon)
+            if trace.near_mismatches(near) > 2:
+                return False  # solid lines in the center's place / dashes on the borders: not a lane
+            return dashes >= max(2, cfg.light_min_dashes) or (dashes >= 1 and borders >= 6)
+        return trace.n_dash_rows >= 1 or trace.n_left >= 3 or trace.n_right >= 3
+
+    @staticmethod
+    def _forward_only(path: np.ndarray, slack: float = 4.0) -> np.ndarray:
+        """Cut the path where it comes back toward the car (rows grow downward): a dash chain
+        that hopped onto another part of the track, or a hairpin's return leg beyond the bend."""
+        if len(path) < 2:
+            return path
+        top = np.minimum.accumulate(path[:, 1])
+        back = np.nonzero(path[:, 1] > top + slack)[0]
+        return path[: back[0]] if len(back) and back[0] >= 2 else path
+
+    def _arc_smooth(self, path: np.ndarray, n_out: int, step: float = 3.0, sigma: float = 2.5) -> np.ndarray:
+        """Gaussian smoothing ALONG the path (near -> far), resampled to ``n_out`` evenly spaced
+        points. Unlike a polynomial fit it follows an L-shaped corner (rounded by a few pixels)
+        without overshooting or curling at the ends: the ends are padded by straight extension."""
+        if len(path) < 2:
+            return np.repeat(path[:1], n_out, axis=0)
+        cum = self._length(path)
+        if cum[-1] < 1e-6:
+            return np.repeat(path[:1], n_out, axis=0)
+        m = max(int(cum[-1] / step) + 1, 2)
+        s = np.linspace(0.0, cum[-1], m)
+        pts = np.column_stack([np.interp(s, cum, path[:, 0]), np.interp(s, cum, path[:, 1])])
+        k = int(3 * sigma)
+        if m >= 3:
+            g = np.exp(-0.5 * (np.arange(-k, k + 1) / sigma) ** 2)
+            g /= g.sum()
+            head = pts[0] + np.outer(np.arange(k, 0, -1), pts[0] - pts[1])
+            tail = pts[-1] + np.outer(np.arange(1, k + 1), pts[-1] - pts[-2])
+            padded = np.vstack([head, pts, tail])
+            pts = np.column_stack([np.convolve(padded[:, 0], g, "valid"), np.convolve(padded[:, 1], g, "valid")])
+        cum = self._length(pts)
+        t = np.linspace(0.0, cum[-1], n_out)
+        return np.column_stack([np.interp(t, cum, pts[:, 0]), np.interp(t, cum, pts[:, 1])])
+
+    @staticmethod
+    def _near_x(trace: Trace, y_near: float) -> float:
+        """Center x at the near row: a line through the lowest traced rows (no extrapolation
+        beyond the rows actually seen)."""
+        pts = trace.rows[:8]
+        if len(pts) == 1:
+            return pts[0].center
+        rows = np.array([t.row for t in pts])
+        xs = np.array([t.center for t in pts])
+        coef = np.polyfit(rows, xs, 1)
+        return float(np.polyval(coef, np.clip(y_near, rows.min(), rows.max())))
+
+    @staticmethod
+    def _along_path(path: np.ndarray, near_x: float, y_near: float, y_far: float, horizon_row: float,
+                    focal: float, cx: float) -> float:
+        """x of the path point as far ALONG THE GROUND from the near row as a straight lane's far
+        row is (its end if the path is shorter).
+
+        Ground coordinates of an image point: Z = f / d, X = (x - cx) / d (d = rows below the
+        horizon; camera height = 1). A lane running sideways in a corner covers little ground per
+        row far away but a lot per pixel sideways, so the lookahead point swings out into the turn
+        instead of stopping at the corner."""
+        ahead = path[path[:, 1] < y_near - 1e-6] if len(path) else path
+        pts = np.vstack([[near_x, min(y_near, float(path[0, 1]) if len(path) else y_near)], ahead])
+        if len(pts) < 2:
+            return float(pts[-1, 0])
+        d = np.maximum(pts[:, 1] - horizon_row, 2.0)
+        ground = np.column_stack([(pts[:, 0] - cx) / d, focal / d])
+        cum = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(ground, axis=0).T))))
+        target = focal / max(y_far - horizon_row, 2.0) - focal / max(pts[0, 1] - horizon_row, 2.0)
+        return float(np.interp(min(max(target, 0.0), cum[-1]), cum, pts[:, 0]))
+
+    def _turn_signal(self, sweeps, rh: int) -> float:
+        """-1 .. +1: a sharp turn ahead, from lane borders running sideways (``sweeps``), stronger
+        the nearer the bend (depth ratio of its row vs. the bottom row). The dash chain is NOT
+        used here: it may hop onto another part of the track; it shapes the lookahead instead."""
+        cfg = self.config
+        horizon = self._corridor.geometry.horizon_row
+        bottom = max((rh - 1) - horizon, 1.0)
+
+        def urgency(row: float) -> float:
+            q = (row - horizon) / bottom
+            k = np.clip((q - cfg.corridor_turn_far) / max(cfg.corridor_turn_near - cfg.corridor_turn_far, 1e-6),
+                        0.0, 1.0)
+            return cfg.corridor_turn_min + (1.0 - cfg.corridor_turn_min) * float(k)
+
+        evidence = [(s.direction, (0.85 if s.faint else 1.0) * urgency(s.row)) for s in sweeps]
+        if not evidence:
+            return 0.0
+        right = 1.0 - float(np.prod([1.0 - u for d, u in evidence if d > 0] or [1.0]))
+        left = 1.0 - float(np.prod([1.0 - u for d, u in evidence if d < 0] or [1.0]))
+        return right - left
+
+    def _rail_points(self, trace: Trace, sweeps) -> Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]:
+        """Left / right border polylines (process px, near the car first): seen crossings,
+        interpolated between them; beyond the seen span the center offset by the learned
+        half-width (shifted to meet the nearest seen point); then the border's sideways run."""
+        geo = self._corridor.geometry
+        rows = np.array([t.row for t in trace.rows], float)
+        centers = np.array([t.center for t in trace.rows], float)
+
+        def rail(side: str, sign: float, half) -> List[Tuple[float, float]]:
+            prior = centers + sign * np.array([half(r) for r in rows])
+            seen = np.array([getattr(t, side) is not None for t in trace.rows])
+            if not seen.any():
+                return list(zip(prior.tolist(), rows.tolist()))
+            sr = rows[seen][::-1]  # ascending rows for np.interp
+            sx = np.array([getattr(t, side) for t, k in zip(trace.rows, seen) if k], float)[::-1]
+            xs = np.interp(rows, sr, sx)
+            below, above = rows > sr[-1], rows < sr[0]  # nearer the car / farther than any seen point
+            i_lo, i_hi = int(np.argmax(rows == sr[-1])), int(np.argmax(rows == sr[0]))
+            xs[below] = prior[below] + (sx[-1] - prior[i_lo])
+            xs[above] = prior[above] + (sx[0] - prior[i_hi])
+            return list(zip(xs.tolist(), rows.tolist()))
+
+        left = rail("left", -1.0, geo.hl)
+        right = rail("right", 1.0, geo.hr)
+        left = self._rails[0].update(left)
+        right = self._rails[1].update(right)
+        for sw in sweeps:
+            side = left if sw.side == "left" else right
+            side.extend((float(x), float(y)) for x, y in sw.points)
+        return left, right
+
+    def _corridor_lost(self, roi_top_px: int, hard: bool) -> DetectionResult:
+        """No corridor this frame. Right after a steady lane, a missed frame repeats the last
+        result (``corridor_coast_frames``); off the sheet (``hard``) the lane is lost at once."""
+        cfg = self.config
+        self._corridor_age += 1
+        last = self._corridor_last
+        if (not hard and last is not None and self._corridor_age <= cfg.corridor_coast_frames
+                and self._corridor_coasted < cfg.corridor_coast_frames and last.confidence >= 0.5):
+            self._corridor_coasted += 1
+            return replace(last, confidence=last.confidence * 0.7)
+        if self._corridor_age > cfg.corridor_memory_frames:
+            for f in self._filters:
+                f.reset()
+            for r in self._rails:
+                r.reset()
+        self._corridor_last = None
+        return self._lost(roi_top_px)
+
     # ----------------------------------------------------------------- masks
     def _masks(self, frame: np.ndarray) -> _Masks:
+        return self._masks_from(*self._prepare(frame))
+
+    def _prepare(self, frame: np.ndarray) -> Tuple[np.ndarray, int, int, int]:
+        """ROI at process resolution as HSV, its top row, the process height and width.
+
+        Also decides the frame's theme (auto mode votes here)."""
         cfg = self.config
         h0, w0 = frame.shape[:2]
         w = cfg.process_width
@@ -400,7 +794,12 @@ class CVLaneDetector(LaneDetector):
         r1 = max(int(round(y1 * h0 / h)), r0 + 1)
         small = cv2.resize(frame[r0:min(r1, h0)], (w, y1 - y0), interpolation=cv2.INTER_AREA)
         hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
-        if self._update_theme(hsv) == "light":
+        self._update_theme(hsv)
+        return hsv, y0, h, w
+
+    def _masks_from(self, hsv: np.ndarray, y0: int, h: int, w: int) -> _Masks:
+        cfg = self.config
+        if self._frame_theme == "light":
             return self._light_masks(hsv, y0, h, w)
         asphalt = cv2.inRange(hsv, np.array(cfg.asphalt_lower), np.array(cfg.asphalt_upper))
         asphalt = cv2.morphologyEx(asphalt, cv2.MORPH_OPEN, self._open_kernel)

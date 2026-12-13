@@ -296,9 +296,13 @@ def test_detector_defaults_keep_every_live_camera_extra_off():
                                         ("live_long_right_curve.jpg", 1), ("live_hairpin_left.jpg", -1)])
 def test_live_preset_finds_the_lane_on_the_mat_and_steers_the_right_way(name, side):
     det = _live_detector().detect(_frame(name))
-    target = 0.4 * det.offset + 0.6 * det.lookahead_offset  # live_pid_config's near/far blend
     assert det.found
-    assert abs(target) < 0.15 if side == 0 else np.sign(target) == side
+    # What the live controller commands (offset / lookahead blend AND the corner feed-forward:
+    # at the curve entry the car rides right of the dashes, so the offset alone says "left").
+    pid = PIDController(live_pid_config())
+    for _ in range(5):
+        wheel = pid.compute_controls(det, 0.04).wheel
+    assert abs(wheel) < 10.0 if side == 0 else np.sign(wheel) == side
 
 
 @pytest.mark.parametrize("name", ["live_start_offmat.jpg", "live_mat_edge.jpg",
@@ -310,7 +314,7 @@ def test_live_preset_rejects_frames_off_the_mat(name):
 
 
 def test_old_light_settings_took_the_ceiling_and_mat_border_for_a_lane():
-    old = LaneDetectorConfig(track_theme="light")
+    old = LaneDetectorConfig(track_theme="light", light_corridor=False)  # the pre-corridor light path
     assert CVLaneDetector(old).detect(_frame("live_ceiling.png")).found
     assert CVLaneDetector(old).detect(_frame("live_mat_border.png")).found
 
@@ -347,11 +351,20 @@ def test_perpendicular_dash_test_needs_mat_across_a_stretched_blob():
 
 def test_live_lane_width_is_fixed_while_the_default_learns_it():
     frame = _frame("live_long_right_curve.jpg")
-    live, learning = _live_detector(), CVLaneDetector(LaneDetectorConfig(track_theme="light"))
+    # The legacy light path (before the corridor tracker) learns the width from the white run.
+    live = _live_detector(light_corridor=False)
+    learning = CVLaneDetector(LaneDetectorConfig(track_theme="light", light_corridor=False))
     live.detect(frame)
     learning.detect(frame)
     assert live._width_slope == 2.4
     assert learning._width_slope > 3.0  # the white run is the whole mat: drifts wide
+    # The corridor tracker learns the width from the border LINES, so it stays near the prior.
+    corridor = _live_detector()
+    corridor.detect(frame)
+    geo = corridor._corridor.geometry
+    bottom = 71.0  # last ROI row (360 px frame -> 320 x 180 process, ROI from 0.60)
+    total = (geo.hl(bottom) + geo.hr(bottom)) / max(bottom - geo.horizon_row, 1.0)
+    assert 0.55 * 2.4 <= total <= 1.9 * 2.4
 
 
 # ------------------------------------------------------------------ live controller

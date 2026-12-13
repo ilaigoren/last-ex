@@ -47,6 +47,12 @@ class DetectionResult:
     confidence: float = 0.0         # 0..1, fraction of scanlines that saw the road
     center_points: Tuple[Tuple[int, int], ...] = ()  # (x, y) pixels in the ORIGINAL frame
     roi_top: int = 0                # first ROI row in the original frame (for drawing)
+    # Light-track corridor tracker only (0 / empty elsewhere, so the dark theme is unchanged):
+    # curvature: a sharp turn ahead, -1 (hard left) .. +1 (hard right), stronger the nearer it is;
+    # left/right_points: the lane borders (x, y) in the ORIGINAL frame, near the car first.
+    curvature: float = 0.0
+    left_points: Tuple[Tuple[int, int], ...] = ()
+    right_points: Tuple[Tuple[int, int], ...] = ()
 
     @property
     def heading(self) -> float:
