@@ -53,6 +53,11 @@ NONE, DASH, AMBIGUOUS, SOLID = 0, 1, 2, 3
 _CENTER_COST = {DASH: 1.0, AMBIGUOUS: 1.4, SOLID: 3.0}
 _BORDER_COST = {SOLID: 1.0, AMBIGUOUS: 1.25, DASH: 3.0}
 _CENTER_WEIGHT = {DASH: 1.0, AMBIGUOUS: 0.8, SOLID: 0.4}
+# An outer border's faint bend across the lane counts only this near (depth ratio of its row,
+# 0 = horizon, 1 = bottom of the ROI): farther, both borders and the dashes converge and any
+# line across them looks like a bend (live run 6: false ones at 0.10-0.15, the real corner's
+# bend from 0.27 on).
+_OUTER_MIN_Q = 0.2
 
 
 def extract_thin_lines(gray: np.ndarray, kernel: np.ndarray, min_contrast: float, rel_contrast: float,
@@ -495,18 +500,90 @@ class CorridorTracker:
                         continue  # runs into the traced center: lines converging, not a corner
                     if best is None or ext > best.extent:
                         best = Sweep(direction, r_t, ext, side, _polyline(sx, sy, direction, x_t))
-            if best is None and depth is not None and trace.rows and r_t - trace.rows[-1].row >= 4.0:
-                # This border stops well below the rest of the corridor: an INNER corner, which
-                # always turns away from the lane (right border -> right). Far away its sideways
-                # part may be too faint for the line mask (1 px, blurred): look for a ridge.
-                outward = 1 if side == "right" else -1
-                ridge = _faint_ridge(depth, x_t, r_t, h, outward, faint_level, side)
-                if ridge is not None and not _crosses_center(trace, ridge.points[:, 0], ridge.points[:, 1],
-                                                             x_t, outward):
-                    best = ridge
+            if best is None and depth is not None:
+                best = self._faint_turn(trace, depth, side, x_t, r_t, slope, faint_level, min_row)
             if best is not None and (sheet is None or _between_sheet(sheet, best.points)):
                 found.append(best)
         return found
+
+    def _faint_turn(self, trace: Trace, depth: np.ndarray, side: str, x_t: float, r_t: float, slope: float,
+                    level: float, min_row: float) -> Optional[Sweep]:
+        """A corner whose sideways part is too faint for the line mask (1 px far away, or blurred
+        by the car's motion): a ridge in the black-hat ``depth``, running sideways from where the
+        border's line really ENDS.
+
+        The scanline trace of a far, blurred border often stops before the line does, so the
+        line is first followed on in the black-hat (``_line_end``). If it runs on toward the
+        horizon there is no corner in view (live run 6, Dec 2026: the old search started at the
+        trace's end and took the paper's own edge, converging on the outer border near the
+        horizon, for a corner - a false hard "turn left" on two straights). Where it ends:
+
+        * well below the rest of the corridor: an INNER corner, which turns away from the lane
+          (right border -> right);
+        * at or past the top of the dashes, and not far off near the vanishing point (depth ratio
+          >= ``_OUTER_MIN_Q``): the OUTER border bending ACROSS the lane in front of the car
+          (left border -> right). Its sideways part must pass above the dashes.
+
+        Either way a corner is an L: the line leaves the border's end one way only. A ridge both
+        ways is a line crossing past the end (a T: the far end of the straight seen across both
+        borders, the band where everything converges near the horizon) and says nothing about
+        which way to turn (live run 6: every such case near the horizon).
+        """
+        end = _line_end(depth, x_t, r_t, slope, level, min_row)
+        if end is None:
+            return None
+        x_e, r_e = end
+        geo = self.geometry
+        h = geo.hl(r_e) if side == "left" else geo.hr(r_e)
+        dash_rows = [t.row for t in trace.rows if t.dash is not None]
+        dash_top = min(dash_rows) if dash_rows else None
+        horizon = geo.horizon_row
+        q = (r_e - horizon) / max(depth.shape[0] - 1 - horizon, 1.0)
+        if r_e - trace.rows[-1].row >= 4.0:
+            direction, outer = (1 if side == "right" else -1), False
+        elif dash_top is not None and r_e <= dash_top + 2.0 and q >= _OUTER_MIN_Q:
+            direction, outer = (-1 if side == "right" else 1), True
+        else:
+            return None
+        ridge = _faint_ridge(depth, x_e, r_e, h, direction, level, side)
+        if ridge is None or _crosses_center(trace, ridge.points[:, 0], ridge.points[:, 1], x_e, direction):
+            return None
+        if outer and float(ridge.points[:, 1].max()) > dash_top + 1.0:
+            return None  # runs down into the lane: not the line across its far end
+        if _faint_ridge(depth, x_e, r_e, h, -direction, level, side) is not None:
+            return None  # a T, not an L
+        return ridge
+
+
+def _line_end(depth: np.ndarray, x_t: float, r_t: float, slope: float, level: float,
+              min_row: float) -> Optional[Tuple[float, float]]:
+    """Follow a border's line up from the end of its trace ``(x_t, r_t)`` in the black-hat:
+    row by row along its slope (``slope`` = dx per row), re-centred on the response but never
+    more than 1 px a row off its course (a corner bends it away faster), bridging single weak
+    rows. Returns where it ends (x, row), or None if it runs on above ``min_row`` (toward the
+    horizon: no corner in view)."""
+    rh, w = depth.shape
+    x, r = float(x_t), int(round(r_t))
+    end = (x, float(r))
+    misses = 0
+    for y in range(r - 1, -1, -1):
+        pred = x - slope  # one row up
+        lo, hi = int(round(pred)) - 1, int(round(pred)) + 2
+        if lo < 0 or hi > w:
+            return end  # leaves the image sideways: ends here as far as we can see
+        seg = depth[y, lo:hi]
+        if float(seg.max()) >= level:
+            x = float(lo + int(seg.argmax()))
+            end = (x, float(y))
+            misses = 0
+        else:
+            x = pred
+            misses += 1
+            if misses >= 2:
+                break
+        if y < min_row:
+            return None
+    return end
 
 
 def _crosses_center(trace: Trace, xs: np.ndarray, ys: np.ndarray, x0: float, direction: int) -> bool:
@@ -541,19 +618,42 @@ def _faint_ridge(depth: np.ndarray, x_t: float, r_t: float, h: float, direction:
                  side: str) -> Optional[Sweep]:
     """A faint line running sideways from ``(x_t, r_t)``: along at least half a half-width of
     columns, most columns have a black-hat response >= ``level`` within a few rows of the turn
-    row, on a row that drifts smoothly (one line, not scattered specks)."""
+    row, on a row that drifts smoothly (one line, not scattered specks).
+
+    The line must START at the border's end (its first columns within a few rows of ``r_t``) and
+    is then FOLLOWED column by column, at most 2 rows up or down per column: a corner is the
+    border itself bending sideways. Live run 6 (Dec 2026): every false ridge of the old
+    per-column search began 7-21 rows above the border's end or hopped 3-22 rows between
+    columns (the paper edge, carpet texture next to the sheet), and near a real corner the old
+    search hopped between the corner's line and the sheet's far edge above it."""
     rh, w = depth.shape
-    win = int(max(4.0, 0.4 * h))
-    r0, r1 = max(int(r_t) - win, 0), min(int(r_t) + 2, rh)
     need = int(max(12.0, 0.6 * h))
     xs = (np.round(x_t) + direction * np.arange(4, 4 + need)).astype(int)
     xs = xs[(xs >= 0) & (xs < w)]
-    if len(xs) < need or r1 - r0 < 2:
+    if len(xs) < need:
         return None
-    block = depth[r0:r1, xs]
-    prof = block.max(axis=0)
-    rows = block.argmax(axis=0) + r0
-    hit = prof >= level
+    tol = int(round(max(3.0, 0.12 * h)))
+    ri = int(round(r_t))
+    r0, r1 = max(ri - tol, 0), min(ri + 3, rh)
+    if r1 - r0 < 2:
+        return None
+    # The sideways part stays in a band from the turn row up (the old search window): never
+    # down along the border's own slanted line below its end.
+    band_lo, band_hi = max(ri - int(max(4.0, 0.4 * h)), 0), min(ri + 3, rh)
+    # Start: the strongest response near the border's end in the first 4 columns.
+    first = depth[r0:r1, xs[:4]]
+    if float(first.max()) < level:
+        return None
+    row = r0 + int(np.unravel_index(int(first.argmax()), first.shape)[0])
+    rows = np.empty(len(xs), int)
+    hit = np.zeros(len(xs), bool)
+    for k, x in enumerate(xs.tolist()):
+        a, b = max(row - 2, band_lo), min(row + 3, band_hi)
+        seg = depth[a:b, x]
+        if float(seg.max()) >= level:
+            row = a + int(seg.argmax())
+            hit[k] = True
+        rows[k] = row
     if hit.mean() < 0.75 or not hit[:4].any():
         return None  # must be continuous and start at the corner
     steps = np.abs(np.diff(rows[hit]))

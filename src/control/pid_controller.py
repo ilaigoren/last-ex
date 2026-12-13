@@ -84,6 +84,13 @@ class PIDConfig:
     pulse_off_s: float = 0.0          # 0 = no pulsing
     pulse_from_slow: float = 0.5
     curve_gain: float = 0.0           # Wheel % per unit of detection.curvature (0 = off)
+    # Turn commit (with curve_gain): once |curvature| >= turn_commit the wheel turns at least
+    # turn_commit_gain * curve_gain * curvature toward the turn (the lane-offset terms may add to
+    # that but never steer against it), moving at turn_commit_rate (Wheel % per second) instead of
+    # max_wheel_rate. turn_commit 0 = off.
+    turn_commit: float = 0.0
+    turn_commit_gain: float = 1.0
+    turn_commit_rate: float = 0.0
 
 
 class PIDController(Controller):
@@ -149,12 +156,21 @@ class PIDController(Controller):
         if cfg.progressive_gain > 0.0:
             p_term *= 1.0 + cfg.progressive_gain * abs(error)
         target = p_term + cfg.ki * self._integral + cfg.kd * derivative
+        committed = (cfg.curve_gain > 0.0 and cfg.turn_commit > 0.0
+                     and abs(detection.curvature) >= cfg.turn_commit)
         if cfg.curve_gain > 0.0:
             # Feed-forward for a sharp turn the detector sees coming (a border running sideways):
             # the offsets alone say "stay on the line" until the car is already in the corner.
-            target += cfg.curve_gain * detection.curvature
+            feed = cfg.curve_gain * detection.curvature
+            target += feed
+            if committed:
+                # A confirmed corner: steer into it decisively. Turning in early puts the car on the
+                # inside of the straight for a moment, and the offset terms would steer back out.
+                floor = cfg.turn_commit_gain * feed
+                target = max(target, floor) if feed > 0.0 else min(target, floor)
         target = clamp(target, -WHEEL_LIMIT, WHEEL_LIMIT)
-        max_step = cfg.max_wheel_rate * dt
+        rate = cfg.turn_commit_rate if committed and cfg.turn_commit_rate > 0.0 else cfg.max_wheel_rate
+        max_step = rate * dt
         self._wheel = clamp(target, self._wheel - max_step, self._wheel + max_step)
 
         slow = abs(self._wheel) / WHEEL_LIMIT
@@ -240,6 +256,21 @@ def live_pid_config() -> PIDConfig:
     stays at zero, so they are unchanged. Off by default (``PIDConfig``): the simulator and the
     dark track never report a curvature.
 
+    Sixth run (light track, outputs/live + a top-down video, Dec 2026): mid-straight the car dived
+    LEFT off the sheet, and on the next attempt it drifted toward the outer border and then ran wide
+    out of the 90-degree right corner. Both came from a false "turn left" signal (the detector took
+    the paper's own edge for a corner, now fixed in corridor_tracker.py) that this feed-forward
+    obeyed at full strength. The real corner's turn signal now rises ~0.3 s earlier (its outer
+    border bending across the lane); but the video froze for 0.38 s just before it, and in the
+    burst of frames that followed (10 ms apart) the wheel could move only ~6 % a frame at 600 %/s.
+    Now a turn signal >= ``turn_commit`` (0.4: confirmed over two frames - a single stray frame
+    stays <= 0.16 after the detector's filter) commits the turn: the wheel turns at least 1.6 x the
+    feed-forward (full lock from a signal of 0.63; the signal grows as the corner nears), the
+    lane-offset terms cannot steer against it, and the wheel may move at 2000 %/s (full lock in
+    ~0.05 s). Throttle is unchanged (0x98 on the straight, 0x99 at full lock): a 0x80 entry coast
+    would shed speed before the arc, but the fourth run stalled with one; on this small sheet try
+    a lower --max-throttle (0x97) first.
+
     Second run: the pulse throttle of the first preset made the car crawl and stall under steering
     load, so the car drives continuously in curves, steers progressively harder in bends, and rides
     out dropouts of up to 0.4 s at a crawl.
@@ -253,6 +284,8 @@ def live_pid_config() -> PIDConfig:
         kp=58.0, ki=29.0, kd=25.0,        # third run's P (progressive below), I cancels the pull, damped D
         near_weight=0.5, far_weight=0.5,  # far point = earlier turn-in, near point = still corrects when wide
         curve_gain=100.0,                 # turn feed-forward from the light-track corridor (fifth run)
+        turn_commit=0.4, turn_commit_gain=1.6,     # confirmed corner: >= 1.6 x feed-forward (lock from 0.63),
+        turn_commit_rate=2000.0,                   # no offset fight, wheel to lock in ~0.05 s (sixth run)
         max_wheel_rate=600.0,
         progressive_gain=0.7,             # small errors calm, a real bend reaches full lock sooner
         max_speed=100.0, min_speed=25.0,  # 100 % -> --max-throttle, sharp curve -> 1/4 above --min-throttle

@@ -7,6 +7,8 @@ Frames are drawn by a small pinhole camera over a flat floor, with the real car'
 preset (main.LIVE_CAMERA: horizon at 55.5 % of the height, lane 2.4 x the depth below it).
 """
 
+import dataclasses
+
 import cv2
 import numpy as np
 import pytest
@@ -15,7 +17,8 @@ import main
 from src.control.pid_controller import PIDConfig, PIDController, live_pid_config
 from src.io.overlay_renderer import OverlayRenderer
 from src.models.data_models import ControlCommand, DetectionResult
-from src.vision.corridor_tracker import SignalFilter, extract_thin_lines
+from src.vision.corridor_tracker import (DASH, SOLID, CorridorGeometry, CorridorTracker, SignalFilter, Trace,
+                                         TraceRow, extract_thin_lines)
 from src.vision.cv_lane_detector import CVLaneDetector, LaneDetectorConfig
 
 W, H = 640, 360
@@ -246,6 +249,151 @@ def test_far_edge_of_the_sheet_is_not_a_turn():
     assert max(abs(r.curvature) for r in rs) < 0.1
 
 
+# ------------------------------------------------------------------ false turns on straights (live run 6)
+# Live run 6 (Dec 2026, light track + a top-down video): twice the car dived LEFT mid-straight. The
+# outer border, motion-blurred far ahead, dropped out of the line mask while still running on;
+# the faint-corner search then took the paper's own edge (converging on that border, 7-21 rows
+# above where the trace lost it) for the border turning left. These build the tracker's inputs
+# directly: a straight corridor seen at process resolution (horizon 5 rows above the ROI).
+RH, PW, HOR_ROW, CX = 72, 320, -5.0, 160.0
+
+
+def _half(r):
+    return 1.2 * (r - HOR_ROW)
+
+
+def corridor_sweeps(left_until=21, left_line_to=0, ridges=(), right_until=9, dash_until=9):
+    """Sweeps of a straight corridor whose LEFT border the scanline trace saw down to row
+    ``left_until`` while its line runs on in the black-hat up to ``left_line_to``; ``ridges``:
+    faint polylines (black-hat 12, the faint level is 6)."""
+    depth = np.zeros((RH, PW), np.uint8)
+    labels = np.zeros((RH, PW), np.int32)
+    trace = Trace()
+    for r in range(RH - 1, dash_until - 1, -2):
+        lft, rgt = r >= left_until, r >= right_until
+        trace.rows.append(TraceRow(row=float(r), center=CX, dash=CX, dash_kind=DASH, dash_label=3,
+                                   left=CX - _half(r) if lft else None, left_kind=SOLID if lft else 0,
+                                   left_label=1 if lft else 0,
+                                   right=CX + _half(r) if rgt else None, right_kind=SOLID if rgt else 0,
+                                   right_label=2 if rgt else 0))
+    for r in range(RH):
+        xl, xr = int(round(CX - _half(r))), int(round(CX + _half(r)))
+        if r >= left_line_to and 0 <= xl < PW:
+            depth[r, xl] = 30
+            labels[r, xl] = 1 if r >= left_until else 0
+        if r >= right_until and 0 <= xr < PW:
+            depth[r, xr], labels[r, xr] = 30, 2
+        if r >= dash_until:
+            depth[r, int(CX)] = 40
+    for pts in ridges:
+        cv2.polylines(depth, [np.round(np.array(pts)).astype(np.int32)], False, 12, 1)
+    kinds = np.array([0, SOLID, SOLID, DASH], np.int8)
+    tracker = CorridorTracker(CorridorGeometry.prior(2.4, HOR_ROW))
+    return tracker.sweeps(trace, labels, kinds, depth=depth, faint_level=6.0)
+
+
+def test_paper_edge_beside_a_border_that_runs_on_is_not_a_turn():
+    """The live run's false 'turn left': the border runs on (faint) past where it was traced, and a
+    faint line (the paper edge) passes 9 rows above that point, running outward."""
+    x_end = CX - _half(21)
+    paper_edge = [(x_end - 4, 12), (x_end - 30, 18.5)]
+    assert corridor_sweeps(ridges=[paper_edge]) == []
+
+
+def test_faint_inner_corner_still_turns():
+    """The border really ENDS (no line above) and bends sideways from its end: an inner corner."""
+    x_end = CX - _half(21)
+    sweeps = corridor_sweeps(left_line_to=21, ridges=[[(x_end - 2, 21), (x_end - 40, 22)]])
+    assert [(s.side, s.direction, s.faint) for s in sweeps] == [("left", -1, True)]
+
+
+def test_line_crossing_past_the_border_end_is_not_a_turn():
+    """A T, not an L: a line running off both ways from the border's end does not say which way."""
+    x_end = CX - _half(21)
+    assert corridor_sweeps(left_line_to=21, ridges=[[(x_end + 40, 21), (x_end - 40, 22)]]) == []
+
+
+def test_outer_border_bending_across_the_lane_turns_toward_it():
+    """Live run 6's real corner: the outer (left) border ran on past the dashes, then bent ACROSS
+    the lane in front of the car, too faint for the line mask: a right turn."""
+    x_end = CX - _half(15)
+    sweeps = corridor_sweeps(left_until=15, left_line_to=15, ridges=[[(x_end + 2, 15), (x_end + 60, 14)]],
+                             dash_until=21, right_until=25)
+    assert [(s.side, s.direction, s.faint) for s in sweeps] == [("left", 1, True)]
+
+
+def shadowed_straight(k):
+    """A straight with a soft hand / phone shadow drifting across it and the car's blue LED glow
+    at the bottom of the view."""
+    img = straight(seed=k).astype(np.float32)
+    yy, xx = np.mgrid[0:H, 0:W]
+    cx, cy = 140 + 25 * k, 250 + 5 * k
+    shade = np.exp(-(((xx - cx) / 120.0) ** 2 + ((yy - cy) / 45.0) ** 2))
+    img *= (1.0 - 0.45 * shade)[..., None]                          # soft shadow, no hard edge
+    glow = np.exp(-(((xx - W / 2) / 90.0) ** 2 + ((yy - H) / 30.0) ** 2))
+    img += glow[..., None] * np.array([90.0, 20.0, 0.0])            # blue (BGR) LED glow
+    return np.clip(img, 0, 255).astype(np.uint8)
+
+
+def test_soft_shadows_and_led_glow_on_a_straight_give_no_turn():
+    det = live_detector()
+    rs = run(det, [shadowed_straight(k) for k in range(10)])
+    assert all(r.found for r in rs)
+    assert max(abs(r.curvature) for r in rs) < 0.1
+    assert max(abs(r.offset) for r in rs) < 0.1
+
+
+def test_single_stray_turn_frame_does_not_swerve_the_live_car():
+    """Evidence on one frame only (the detector's filter keeps it <= 0.16): no turn commit, the
+    car keeps its line on the straight."""
+    pid = PIDController(live_pid_config())
+    seen = lambda c: DetectionResult(found=True, offset=0.0, lookahead_offset=0.0, confidence=1.0, curvature=c)
+    wheels = [pid.compute_controls(seen(c), 0.04).wheel for c in [0.0] * 5 + [0.16] + [0.0] * 5]
+    assert max(abs(w) for w in wheels) < 20.0
+
+
+# ------------------------------------------------------------------ tight-corner commit (live run 6)
+def faint_outer_corner(direction=1, zc=4.0):
+    """In the corner: the outer border, then its sideways part ACROSS the lane - thin and light
+    (far, motion-blurred), below the line mask's contrast - and the dashes up to the turn."""
+    sc = Scene(sheet=((-14.0, 14.0), (0.3, 40.0)))
+    d = direction
+    sc.line(-d * HALF, 0.3, -d * HALF, zc + HALF)
+    t = np.linspace(0.0, 1.0, 300)
+    p = sc._pts(-d * HALF + d * (12.0 + HALF) * t, np.full_like(t, zc + HALF))
+    cv2.polylines(sc.img, [np.round(p).astype(np.int32)], False, (170, 170, 170), 1, cv2.LINE_AA)
+    sc.dashes(0.0, 0.3, 0.0, zc - 0.4)
+    return sc.img
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_faint_outer_bend_commits_a_full_lock_turn_within_three_frames(direction):
+    det = live_detector()
+    pid = PIDController(live_pid_config())
+    results = run(det, [faint_outer_corner(direction)] * 3)
+    assert direction * results[1].curvature >= live_pid_config().turn_commit  # confirmed on frame 2
+    for r in results:
+        wheel = pid.compute_controls(r, 0.04).wheel
+    assert direction * wheel >= 90.0
+
+
+def test_committed_turn_reaches_full_lock_even_in_a_burst_of_frames():
+    """Live run 6: after a 0.38 s video freeze the frames came 10 ms apart, and at 600 %/s the wheel
+    moved ~6 % a frame. A committed turn steers to lock at once, and the car riding on the inside
+    of the straight (turned in early) does not steer back out against it."""
+    def wheels(cfg):
+        pid = PIDController(cfg)
+        for _ in range(5):
+            pid.compute_controls(DetectionResult(found=True, confidence=1.0), 0.04)
+        turn = DetectionResult(found=True, offset=-0.3, lookahead_offset=-0.1, confidence=1.0, curvature=0.6)
+        return [pid.compute_controls(turn, 0.01).wheel for _ in range(6)]
+    new = wheels(live_pid_config())
+    old = wheels(dataclasses.replace(live_pid_config(), turn_commit=0.0))
+    assert new[4] >= 90.0                 # full lock within 5 frames (50 ms)
+    assert old[-1] < 40.0                 # the old rate limit: still far from lock after 60 ms
+    assert PIDConfig().turn_commit == 0.0  # simulator / benchmark controller unchanged
+
+
 # ------------------------------------------------------------------ temporal smoothing
 def test_signal_filter_ignores_a_single_frame_glitch_and_follows_a_real_change():
     f = SignalFilter(alpha=0.65, gate=0.35)
@@ -311,14 +459,20 @@ def test_curve_gain_is_off_by_default_and_on_for_the_live_car():
 
 
 def test_curve_feed_forward_does_not_hide_drift():
-    """A turn signal adds steering; the drift term still counts (it is not replaced)."""
-    def wheel(offset):
+    """A turn signal adds steering; the drift term still counts (it is not replaced). Once the turn
+    is committed (live preset: |curvature| >= 0.4) the wheel turns at least 1.6 x the feed-forward;
+    drift to the OUTSIDE still adds to that, but the inside offset of an early turn-in can no
+    longer steer back out against the turn."""
+    def wheel(offset, curvature):
         pid = PIDController(live_pid_config())
-        det = DetectionResult(found=True, offset=offset, lookahead_offset=offset, confidence=1.0, curvature=0.4)
+        det = DetectionResult(found=True, offset=offset, lookahead_offset=offset, confidence=1.0,
+                              curvature=curvature)
         for _ in range(5):
             w = pid.compute_controls(det, 0.04).wheel
         return w
-    assert wheel(-0.4) < wheel(0.0) < wheel(0.4)
+    assert wheel(-0.4, 0.3) < wheel(0.0, 0.3) < wheel(0.4, 0.3)
+    assert wheel(-0.4, 0.45) == wheel(0.0, 0.45) == pytest.approx(1.6 * 100.0 * 0.45)
+    assert wheel(0.4, 0.45) > wheel(0.0, 0.45)
 
 
 def test_overlay_draws_rails_only_when_the_detector_reports_them():
