@@ -119,6 +119,13 @@ class PIDConfig:
     # on a straight shifts both points alike (bend ~0); in a corner the far point swings out alone.
     # For a hairpin whose outer border runs ACROSS the view the detector reports no turn signal.
     corner_lock_bend: float = 0.0
+    # The lock's release test ("the lane ahead is back within corner_lock_off of straight") also counts
+    # this share of a near offset that lies on the INSIDE of the turn (offset * direction < 0) as lane
+    # still to turn (0 = off). A car that has cut to the inside sees the whole lane shifted away from
+    # the turn - near point by its displacement, far point by about (far / near depth below the
+    # horizon) of it - which hides the heading it still has to make. Only the inside counts: the lock
+    # is never released sooner than without it, and arming is unchanged.
+    corner_lock_inside: float = 0.0
     # Integral anti-windup (0 = off): integrate only while |error| <= integral_zone (a straight, the
     # car near the line) and not in a corner lock; outside it the integral decays toward zero with the
     # time constant integral_bleed_s (0 = it is just held).
@@ -313,8 +320,9 @@ class PIDController(Controller):
         self._lead_dir = lead
         armed = (self._lead_frames >= max(1, cfg.corner_lock_frames)
                  and self._cue_age[lead] <= cfg.corner_lock_memory_s)
-        if self._lock_dir and (lookahead * self._lock_dir < cfg.corner_lock_off
-                               or (armed and lead == -self._lock_dir)):
+        d = self._lock_dir
+        ahead = lookahead * d + cfg.corner_lock_inside * max(0.0, -offset * d)  # lane still to turn
+        if d and (ahead < cfg.corner_lock_off or (armed and lead == -d)):
             self._lock_dir = 0  # the lane ahead is straight again (or bends the other way)
         if not self._lock_dir and armed:
             self._lock_dir = lead

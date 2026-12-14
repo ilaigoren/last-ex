@@ -128,9 +128,25 @@ LIVE_CAMERA = {"horizon": 0.555, "roi_top": 0.60, "width_slope": 2.4, "learn_wid
 # live detections of that run this arms the lock at the hairpin (0 -> 13 full-lock frames of 22) and
 # 5 frames earlier in the left 90, with no lock on any straight (none had a bend >= 0.2 at a lead
 # >= 0.45).
+#
+# Twelfth run (Dec 2026, pink, --max-throttle 0x95, 3 laps, top-down video_1 tracked in sheet
+# coordinates): lap 1 clean, laps 2 and 3 off the sheet at the exit of the bottom-left 180-degree right
+# hairpin. Same car in all three (full-lock radius 85-104 px, 180-190 px/s); the difference was the
+# second 90-degree left just before it. In laps 2 and 3 the car had cut to the INSIDE of that left
+# (near offset +0.29 / +0.45), which shifts the far point away from the turn too, so the lock's
+# "lane ahead within 0.4 of straight" test let go with the turn unfinished: physical heading 34-35
+# degrees short of the leg (lap 1: 7). The car then crossed the leg diagonally (25-40 degrees off all
+# the way) onto the inside of the hairpin, where the lead (lookahead >= 0.45) came 0.34-0.40 s later
+# than lap 1's at the same point, at the bottom of the U - and the full-lock arc ran over the left
+# border. ``corner_lock_inside`` counts a third (the far/near depth ratio of LIVE_CAMERA: 22 / 68 rows
+# below the horizon) of an inside offset as lane still to turn. On that run's detections the two lefts
+# hold 6-7 frames longer (~26-31 degrees at the measured full-lock yaw rate); lap 1 changes only by 1-2
+# frames at exits where the top-down showed the car short of the next leg, and no lock arms anywhere
+# it did not before.
 # Light, dark and auto keep live_pid_config() as it is.
 PINK_LIVE_PID = {"corner_lock_on": 0.45, "corner_lock_off": 0.4, "corner_lock_frames": 2,
                  "corner_lock_cue": 0.15, "corner_lock_memory_s": 0.6, "corner_lock_bend": 0.3,
+                 "corner_lock_inside": 0.33,
                  "integral_zone": 0.25, "integral_bleed_s": 0.5, "derivative_limit": 30.0}
 
 

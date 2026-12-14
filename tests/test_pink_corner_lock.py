@@ -36,7 +36,8 @@ def _wheels(cfg, detections):
 
 def test_extras_are_off_for_the_simulator_and_for_light_dark_and_auto():
     for cfg in (PIDConfig(), live_pid_config()):
-        assert (cfg.corner_lock_on, cfg.integral_zone, cfg.derivative_limit, cfg.corner_lock_bend) == (0.0,) * 4
+        assert (cfg.corner_lock_on, cfg.integral_zone, cfg.derivative_limit, cfg.corner_lock_bend,
+                cfg.corner_lock_inside) == (0.0,) * 5
     for theme in ("light", "dark", "auto", None):
         assert main.live_pid_base(theme) == live_pid_config()
     pink = _pink()
@@ -147,6 +148,61 @@ def test_s_bend_switches_the_lock_to_the_other_side():
     assert wheels[3] == 100.0 and wheels[-1] == -100.0
 
 
+# Twelfth run (outputs/live, f1278-f1299, lap 3): the 90-degree left before the bottom-left hairpin. The
+# car cuts to the inside (near offset rising to +0.73) while the lookahead falls back toward straight:
+# live, the lock let go at f1289 (lookahead -0.31) with the car 35 degrees short of the next leg (top-down
+# video); it crossed that leg diagonally and left the sheet at the hairpin after it. Lap 2 (f855): same.
+LEFT_CUT_INSIDE = [(-0.51, -0.5, 0.0), (-0.46, -0.56, -0.05), (-0.35, -0.64, -0.03), (-0.26, -0.72, -0.24),
+                   (-0.17, -0.73, -0.29), (-0.09, -0.72, -0.34), (0.0, -0.62, -0.32), (0.12, -0.62, -0.22),
+                   (0.21, -0.58, -0.15), (0.28, -0.47, -0.11), (0.37, -0.41, -0.22), (0.45, -0.31, -0.15),
+                   (0.56, -0.34, -0.11), (0.65, -0.32, -0.07), (0.69, -0.33, -0.05), (0.67, -0.31, -0.04),
+                   (0.68, -0.27, -0.03), (0.73, -0.22, -0.02), (0.72, -0.11, 0.14), (0.69, -0.09, 0.1),
+                   (0.67, -0.07, 0.07), (0.64, -0.01, 0.17)]
+OLD_RELEASE, NEW_RELEASE = 11, 18  # f1289 (live), f1296
+
+
+def _locks(cfg, detections):
+    pid = PIDController(cfg)
+    out = []
+    for x in detections:
+        pid.compute_controls(x, DT)
+        out.append(pid._lock_dir)
+    return out
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_lock_holds_while_the_car_has_cut_inside_the_turn(direction):
+    s = -direction  # the fixture is a LEFT turn; mirrored for a right one
+    seq = [_seen(o * s, la * s, c * s) for o, la, c in LEFT_CUT_INSIDE]
+    new = _locks(_pink(), seq)
+    old = _locks(dataclasses.replace(_pink(), corner_lock_inside=0.0), seq)
+    lock = direction
+    assert old.index(lock) == new.index(lock)          # arming is unchanged
+    assert old[OLD_RELEASE - 1] == lock and old[OLD_RELEASE] == 0
+    assert all(x == lock for x in new[new.index(lock):NEW_RELEASE]) and new[NEW_RELEASE] == 0
+    wheels = _wheels(_pink(), seq)
+    assert all(w == 100.0 * lock for w in wheels[OLD_RELEASE:NEW_RELEASE])
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_an_outside_offset_releases_the_lock_as_before(direction):
+    """The same lane ahead with the car on the OUTSIDE of the turn: the far point is not hiding any
+    turn still to make, so nothing changes (the lock is never released later - or sooner)."""
+    s = -direction
+    seq = [_seen(abs(o) * direction, la * s, c * s) for o, la, c in LEFT_CUT_INSIDE]
+    assert _wheels(_pink(), seq) == _wheels(dataclasses.replace(_pink(), corner_lock_inside=0.0), seq)
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_an_inside_offset_never_arms_a_lock(direction):
+    """Only the release counts the inside offset: a car deep on the inside of a lane that leans less
+    than corner_lock_on (lap 1's first left, f484-f491: offset +1.0 at the inner border) gets no
+    earlier full lock - turning in there would cut across the inner border."""
+    d = direction
+    seq = [_seen(-1.0 * d, 0.3 * d, 0.3 * d)] * 15
+    assert set(_locks(_pink(), seq)) == {0}
+
+
 def test_lock_is_kept_while_the_lane_is_lost():
     pid = PIDController(_pink())
     for x in [_seen(0.0, 0.6, 0.3)] * 3:
@@ -182,7 +238,7 @@ def test_simulator_controller_is_unchanged_by_the_new_fields():
     seq = [_seen(0.0, 0.6, 0.3)] * 5 + [LOST] * 3 + [_seen(0.4, -0.2)] * 5
     a = PIDController(PIDConfig())
     b = PIDController(dataclasses.replace(PIDConfig(), corner_lock_off=0.4, corner_lock_cue=0.15,
-                                          corner_lock_bend=0.3,
+                                          corner_lock_bend=0.3, corner_lock_inside=0.33,
                                           integral_bleed_s=0.5))  # inert while on / zone are 0
     for x in seq:
         ca, cb = a.compute_controls(x, DT), b.compute_controls(x, DT)
