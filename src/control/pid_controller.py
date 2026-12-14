@@ -91,6 +91,9 @@ class PIDConfig:
     turn_commit: float = 0.0
     turn_commit_gain: float = 1.0
     turn_commit_rate: float = 0.0
+    # |curvature| below this adds no feed-forward steering (it still slows the car): a corner
+    # seen far ahead must not pull the car toward its inner border. 0 = feed-forward from 0.
+    curve_feed_from: float = 0.0
 
 
 class PIDController(Controller):
@@ -158,7 +161,7 @@ class PIDController(Controller):
         target = p_term + cfg.ki * self._integral + cfg.kd * derivative
         committed = (cfg.curve_gain > 0.0 and cfg.turn_commit > 0.0
                      and abs(detection.curvature) >= cfg.turn_commit)
-        if cfg.curve_gain > 0.0:
+        if cfg.curve_gain > 0.0 and abs(detection.curvature) >= cfg.curve_feed_from:
             # Feed-forward for a sharp turn the detector sees coming (a border running sideways):
             # the offsets alone say "stay on the line" until the car is already in the corner.
             feed = cfg.curve_gain * detection.curvature
@@ -271,6 +274,19 @@ def live_pid_config() -> PIDConfig:
     would shed speed before the arc, but the fourth run stalled with one; on this small sheet try
     a lower --max-throttle (0x97) first.
 
+    Seventh run (light track, --max-throttle 0x97, two top-down clips, Dec 2026): the first 90-degree
+    corner worked, but the car rode toward the inner border on the short straights before the next
+    corners and turned in at full lock 2-3 car lengths early, across that border. A corner set a
+    turn signal >= 0.35 as soon as it came into view - its feed-forward (35+ % of lock) pulled the
+    car to the inside all along the straight - and committed full lock with its inner apex 1.6-2
+    lane widths ahead while the inner border still ran on beside the car; the commit floor then
+    overrode the offset terms. The detector's live preset (main.LIVE_CAMERA) now holds such a turn
+    at 0.35 until the apex is near (about 2.8 camera heights ahead), and ``curve_feed_from`` = the
+    commit threshold keeps a signal below it from steering at all: it only slows the car, and the
+    offset terms keep the car in its lane until the corner commits. The offset gain is unchanged:
+    a stronger near term (x1.3-1.8) centered better at 160 ms of delay but left the track 45-66
+    times at 240 ms in the real-car check.
+
     Second run: the pulse throttle of the first preset made the car crawl and stall under steering
     load, so the car drives continuously in curves, steers progressively harder in bends, and rides
     out dropouts of up to 0.4 s at a crawl.
@@ -286,6 +302,7 @@ def live_pid_config() -> PIDConfig:
         curve_gain=100.0,                 # turn feed-forward from the light-track corridor (fifth run)
         turn_commit=0.4, turn_commit_gain=1.6,     # confirmed corner: >= 1.6 x feed-forward (lock from 0.63),
         turn_commit_rate=2000.0,                   # no offset fight, wheel to lock in ~0.05 s (sixth run)
+        curve_feed_from=0.4,              # a corner still far ahead only slows the car (seventh run)
         max_wheel_rate=600.0,
         progressive_gain=0.7,             # small errors calm, a real bend reaches full lock sooner
         max_speed=100.0, min_speed=25.0,  # 100 % -> --max-throttle, sharp curve -> 1/4 above --min-throttle

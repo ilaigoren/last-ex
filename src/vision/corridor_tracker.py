@@ -422,6 +422,48 @@ class CorridorTracker:
         self.geometry.learn(left, right)
         return bool(left or right)
 
+    # -------------------------------------------------------------- turn timing
+    def depth_ratio(self, row: float, rh: int) -> float:
+        """q of a ROI row: its depth below the horizon / the bottom row's (1 = at the car)."""
+        horizon = self.geometry.horizon_row
+        return float((row - horizon) / max((rh - 1) - horizon, 1.0))
+
+    @staticmethod
+    def is_inner(sweep: Sweep) -> bool:
+        """A border turning AWAY from the lane (right border -> right): the corner's inner apex."""
+        return (sweep.side == "right") == (sweep.direction > 0)
+
+    def apex_ratio(self, sweep: Sweep, rh: int, focal: float, lane_width: float) -> float:
+        """Depth ratio of the corner's INNER apex, where the car must start turning.
+
+        An inner sweep is the apex itself. An outer one (the far border running ACROSS the lane)
+        lies a lane width farther along the ground: ground distance ``Z = focal / d`` (camera
+        height 1), ``lane_width`` in the same units (the configured width: far rows make the
+        learned one, and Z there, too sensitive to the horizon)."""
+        q = self.depth_ratio(sweep.row, rh)
+        if self.is_inner(sweep):
+            return q
+        geo = self.geometry
+        d = max(sweep.row - geo.horizon_row, 1.0)
+        z = focal / d - lane_width
+        if z <= 1e-6:
+            return 1.0
+        return float(min(focal / max((rh - 1) - geo.horizon_row, 1.0) / z, 1.0))
+
+    def inner_wall(self, trace: Trace, direction: int, rh: int, near_q: float, min_share: float = 0.6) -> bool:
+        """The border on the INSIDE of a turn (right border for a right turn) still runs on beside
+        the car: traced on most scanlines below depth ratio ``near_q`` AND on past it. The corner's
+        apex is then still beyond the near zone: turning in now cuts across that border (live
+        run 7: full lock 2-3 car lengths early, over the inner border into the blank middle)."""
+        side = "right" if direction > 0 else "left"
+        near = [t for t in trace.rows if self.depth_ratio(t.row, rh) >= near_q]
+        if len(near) < 3:
+            return False
+        if sum(getattr(t, side) is not None for t in near) < min_share * len(near):
+            return False
+        beyond = [t for t in trace.rows if self.depth_ratio(t.row, rh) < near_q and getattr(t, side) is not None]
+        return len(beyond) >= 2
+
     # -------------------------------------------------------------- sweeps
     def sweeps(self, trace: Trace, labels: np.ndarray, kinds: np.ndarray, min_extent: float = 8.0,
                min_row: float = 8.0, depth: Optional[np.ndarray] = None,

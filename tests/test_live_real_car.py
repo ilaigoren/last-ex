@@ -292,17 +292,24 @@ def test_detector_defaults_keep_every_live_camera_extra_off():
     assert (cfg.horizon, cfg.roi_top, cfg.width_slope) != (0.555, 0.60, 2.4)
 
 
-@pytest.mark.parametrize("name, side", [("live_straight.jpg", 0), ("live_curve_entry.jpg", 1),
+@pytest.mark.parametrize("name, side", [("live_straight.jpg", 0), ("live_curve_entry.jpg", None),
                                         ("live_long_right_curve.jpg", 1), ("live_hairpin_left.jpg", -1)])
 def test_live_preset_finds_the_lane_on_the_mat_and_steers_the_right_way(name, side):
     det = _live_detector().detect(_frame(name))
     assert det.found
-    # What the live controller commands (offset / lookahead blend AND the corner feed-forward:
-    # at the curve entry the car rides right of the dashes, so the offset alone says "left").
+    # What the live controller commands (offset / lookahead blend and the corner feed-forward).
     pid = PIDController(live_pid_config())
     for _ in range(5):
         wheel = pid.compute_controls(det, 0.04).wheel
-    assert abs(wheel) < 10.0 if side == 0 else np.sign(wheel) == side
+    if side is None:
+        # The curve entry: the car rides on the inner border (right of the dashes) with the corner's
+        # apex still beyond the near zone. Until the seventh run the far corner's feed-forward turned
+        # it in right here (across the inner border, live run 7); now the turn is held below the
+        # commit and the car holds its line until the apex is near.
+        assert det.offset < -0.3 and 0.0 < det.curvature < live_pid_config().turn_commit
+        assert wheel < 10.0
+    else:
+        assert abs(wheel) < 10.0 if side == 0 else np.sign(wheel) == side
 
 
 @pytest.mark.parametrize("name", ["live_start_offmat.jpg", "live_mat_edge.jpg",

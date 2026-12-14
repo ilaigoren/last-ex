@@ -65,8 +65,22 @@ def load_pid(path: str | None, base: PIDConfig | None = None) -> PIDConfig:
 #    dash with mat on both sides ACROSS it (the mat border has mat along it and floor beyond).
 # Replay of that run: 56.9 % -> 66.0 % of frames found, the left hairpin 1 % -> 100 %, and the
 # ceiling / mat-border frames the old settings took for a lane are rejected.
+#
+# Seventh run (Dec 2026, light track, two top-down phone clips): the car hugged the right border
+# on the short straights before the corners and turned in at full lock 2-3 car lengths early,
+# cutting across the inner border. The trace was right (yellow on the dashes, dashes vs solid
+# borders told apart), but every corner set a turn signal >= 0.35 as soon as it was in view and
+# committed full lock with its inner apex at depth ratio 0.27-0.36 (5-7 camera heights, 1.6-2
+# lane widths ahead), while the inner border still ran on beside the car: the feed-forward pulled
+# the car to the inside all along the straight, then the commit floor overrode the offset terms.
+# Now a sweep is rated by the corner's inner apex, the ramp runs 0.4 -> 0.65, and while the inner
+# border still runs on past depth ratio 0.6 the turn stays at 0.35: below the 0.4 commit, and
+# live_pid_config gives no feed-forward below it (it only slows the car). Full lock now comes
+# with the apex ~2.8 camera heights ahead.
 LIVE_CAMERA = {"horizon": 0.555, "roi_top": 0.60, "width_slope": 2.4, "learn_width": False,
-               "light_relative_value": 0.75, "light_perpendicular_dash_test": True}
+               "light_relative_value": 0.75, "light_perpendicular_dash_test": True,
+               "corridor_turn_apex": True, "corridor_turn_far": 0.4, "corridor_turn_near": 0.65,
+               "corridor_turn_min": 0.2, "corridor_wall_q": 0.6, "corridor_wall_cap": 0.35}
 
 
 def load_vision(args: argparse.Namespace, base: LaneDetectorConfig | None = None) -> LaneDetectorConfig:

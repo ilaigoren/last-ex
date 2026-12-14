@@ -196,28 +196,30 @@ def test_fresh_start_needs_dashes_not_just_two_lines():
 
 
 @pytest.mark.parametrize("direction", [1, -1])
-def test_90_degree_turn_gives_an_early_turn_signal_the_right_way(direction):
-    det = live_detector()
-    results = run(det, [corner(direction)] * 4)
-    r = results[-1]
-    assert r.found
-    assert direction * r.curvature > 0.35
-    # Nearer, the lookahead point (taken along the path) swings into the turn as well.
-    near = run(live_detector(), [corner(direction, zc=3.5)] * 4)[-1]
+def test_90_degree_turn_is_seen_early_and_turned_at_its_apex_the_right_way(direction):
+    """Seen from afar (the turn signal slows the car, the right way), turned into at the apex."""
+    far = run(live_detector(), [corner(direction)] * 4)[-1]
+    assert far.found
+    assert 0.2 <= direction * far.curvature < live_pid_config().turn_commit
+    results = run(live_detector(), [corner(direction, zc=3.5)] * 4)
+    near = results[-1]
+    assert direction * near.curvature > 0.8
+    # Near, the lookahead point (taken along the path) swings into the turn as well.
     assert direction * (near.lookahead_offset - near.offset) > 0.1
     # The live controller steers hard into it.
     pid = PIDController(live_pid_config())
     for res in results:
         wheel = pid.compute_controls(res, 0.04).wheel
-    assert direction * wheel > 50.0
+    assert direction * wheel > 90.0
 
 
 def test_turn_signal_is_stronger_the_nearer_the_corner():
     far = run(live_detector(), [corner(1, zc=9.0)] * 4)[-1]
-    mid = run(live_detector(), [corner(1, zc=7.0)] * 4)[-1]
-    near = run(live_detector(), [corner(1, zc=4.0)] * 4)[-1]
+    mid = run(live_detector(), [corner(1, zc=5.0)] * 4)[-1]
+    near = run(live_detector(), [corner(1, zc=3.5)] * 4)[-1]
     assert near.found and mid.found and far.found
-    assert 0.35 <= far.curvature < mid.curvature < near.curvature  # seen early, stronger when near
+    commit = live_pid_config().turn_commit
+    assert 0.19 <= far.curvature <= mid.curvature < commit < near.curvature  # seen early, turned when near
 
 
 def test_90_degree_turn_with_only_the_outer_border_left():
@@ -236,9 +238,12 @@ def test_90_degree_turn_with_only_the_outer_border_left():
 
 @pytest.mark.parametrize("direction", [1, -1])
 def test_180_degree_hairpin_turns_the_right_way(direction):
-    r = run(live_detector(), [hairpin(direction)] * 4)[-1]
+    far = run(live_detector(), [hairpin(direction)] * 4)[-1]
+    assert far.found
+    assert 0.2 <= direction * far.curvature < live_pid_config().turn_commit
+    r = run(live_detector(), [hairpin(direction, zc=3.5)] * 4)[-1]
     assert r.found
-    assert direction * r.curvature > 0.35
+    assert direction * r.curvature > 0.8
 
 
 def test_far_edge_of_the_sheet_is_not_a_turn():
@@ -368,9 +373,11 @@ def faint_outer_corner(direction=1, zc=4.0):
 
 @pytest.mark.parametrize("direction", [1, -1])
 def test_faint_outer_bend_commits_a_full_lock_turn_within_three_frames(direction):
+    # zc 3.75: the inner apex 2.55 camera heights ahead, just inside the live preset's turn-in
+    # point (2.8, live run 7); the outer border running across the lane is a lane width beyond it.
     det = live_detector()
     pid = PIDController(live_pid_config())
-    results = run(det, [faint_outer_corner(direction)] * 3)
+    results = run(det, [faint_outer_corner(direction, zc=3.75)] * 3)
     assert direction * results[1].curvature >= live_pid_config().turn_commit  # confirmed on frame 2
     for r in results:
         wheel = pid.compute_controls(r, 0.04).wheel
@@ -392,6 +399,88 @@ def test_committed_turn_reaches_full_lock_even_in_a_burst_of_frames():
     assert new[4] >= 90.0                 # full lock within 5 frames (50 ms)
     assert old[-1] < 40.0                 # the old rate limit: still far from lock after 60 ms
     assert PIDConfig().turn_commit == 0.0  # simulator / benchmark controller unchanged
+
+
+# ------------------------------------------------------------------ live run 7: turn in at the apex, hold the lane
+# Live run 7 (Dec 2026, two top-down clips): the car rode toward the inner border on the short
+# straights before the corners and turned in at full lock 2-3 car lengths early - across the inner
+# border into the blank middle of the sheet. A corner gave a turn signal >= 0.35 as soon as it was
+# in view (feed-forward toward the inside all along the straight) and committed full lock with its
+# inner apex 1.6-2 lane widths ahead, while the inner border still ran on beside the car.
+OLD_TURN = {"corridor_turn_apex": False, "corridor_turn_far": 0.12, "corridor_turn_near": 0.45,
+            "corridor_turn_min": 0.35, "corridor_wall_q": 0.0}
+
+
+@pytest.mark.parametrize("scene", [corner, hairpin])
+@pytest.mark.parametrize("direction", [1, -1])
+def test_no_full_lock_while_the_inner_border_still_runs_beside_the_car(scene, direction):
+    """A short straight with a 90 / 180 degree corner ahead: while the inner border runs on past the
+    near zone the live car neither commits nor gets pulled to the inside; at the apex it locks."""
+    commit = live_pid_config().turn_commit
+    old = run(live_detector(**OLD_TURN), [scene(direction, zc=5.0)] * 3)[-1]
+    assert direction * old.curvature >= commit  # the old preset: full lock with the apex 3.8 ahead
+    det = live_detector()
+    pid = PIDController(live_pid_config())
+    approach = []
+    for zc in np.arange(6.0, 4.2, -0.25):  # inner apex 4.8 .. 3.05 camera heights ahead
+        for _ in range(2):
+            r = det.detect(scene(direction, zc=zc))
+            approach.append((r, pid.compute_controls(r, 0.04).wheel))
+    assert all(r.found for r, _ in approach)
+    assert det._corridor.inner_wall(det.corridor_debug["trace"], direction, 72, det.config.corridor_wall_q)
+    assert max(direction * r.curvature for r, _ in approach) < commit
+    assert max(direction * w for _, w in approach) < 30.0
+    for _ in range(2):
+        r = det.detect(scene(direction, zc=3.75))  # apex 2.55 ahead: inside the near zone
+        wheel = pid.compute_controls(r, 0.04).wheel
+    assert direction * r.curvature >= commit
+    assert direction * wheel >= 90.0
+
+
+def test_inner_wall_is_the_inner_border_running_on_past_the_near_zone():
+    geo = CorridorGeometry.prior(2.4, -8.1)  # live preset: depth ratio 0.6 at ROI row ~39
+    tracker = CorridorTracker(geo)
+
+    def trace(right_from, right_to=71):
+        rows = []
+        for r in range(71, 8, -2):
+            c = 160.0
+            rows.append(TraceRow(row=float(r), center=c, left=c - geo.hl(r), dash=c, dash_kind=DASH,
+                                 right=c + geo.hr(r) if right_to >= r >= right_from else None))
+        return Trace(rows)
+
+    assert tracker.inner_wall(trace(21), 1, 72, 0.6)            # apex far ahead: wall
+    assert not tracker.inner_wall(trace(43), 1, 72, 0.6)        # apex inside the near zone
+    assert not tracker.inner_wall(trace(21, right_to=45), 1, 72, 0.6)  # not beside the car
+    assert tracker.inner_wall(trace(21), -1, 72, 0.6)           # the left border runs on too
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_car_near_the_inner_border_with_the_next_corner_in_view_steers_back_into_its_lane(direction):
+    """Corner exit onto a short straight: the car ends near the INNER border of the next corner (the
+    right border before a right turn), that corner already in view. The offset reports it off-center
+    toward that border - proportional to how far out it really is, ~0 when centered, no bias - and
+    the live controller steers back toward the dashes; the old preset's feed-forward for the far
+    corner steered it further in (live run 7)."""
+    d = direction
+    offsets = [run(live_detector(), [corner(d, zc=6.0, cam_x=d * k * HALF)] * 3)[-1].offset
+               for k in (0.0, 0.4, 0.8)]
+    assert abs(offsets[0]) < 0.06
+    assert -d * offsets[2] > -d * offsets[1] > 0.1  # off-center toward the inner border: lane center the other way
+    assert offsets[2] == pytest.approx(2.0 * offsets[1], rel=0.25)
+
+    frames = [corner(d, zc=6.0, cam_x=d * 0.8 * HALF)] * 6
+
+    def wheel(det, cfg):
+        pid = PIDController(cfg)
+        for res in run(det, frames):
+            w = pid.compute_controls(res, 0.04).wheel
+        return w
+
+    old = wheel(live_detector(**OLD_TURN), dataclasses.replace(live_pid_config(), curve_feed_from=0.0))
+    new = wheel(live_detector(), live_pid_config())
+    assert d * old > 0.0     # the old preset: pulled further toward the inner border
+    assert -d * new > 15.0   # now: steers back toward the dashes
 
 
 # ------------------------------------------------------------------ temporal smoothing
@@ -473,6 +562,11 @@ def test_curve_feed_forward_does_not_hide_drift():
     assert wheel(-0.4, 0.3) < wheel(0.0, 0.3) < wheel(0.4, 0.3)
     assert wheel(-0.4, 0.45) == wheel(0.0, 0.45) == pytest.approx(1.6 * 100.0 * 0.45)
     assert wheel(0.4, 0.45) > wheel(0.0, 0.45)
+    # Below the commit (a corner still far ahead) the signal only slows the car: no feed-forward
+    # pulls it toward the inner border (live run 7), so the drift terms alone steer.
+    assert wheel(0.0, 0.35) == pytest.approx(0.0, abs=1e-6)
+    assert wheel(-0.4, 0.35) == pytest.approx(wheel(-0.4, 0.0))
+    assert PIDConfig().curve_feed_from == 0.0  # simulator / benchmark controller unchanged
 
 
 def test_overlay_draws_rails_only_when_the_detector_reports_them():

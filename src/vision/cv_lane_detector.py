@@ -216,6 +216,14 @@ class LaneDetectorConfig:
     corridor_turn_far: float = 0.12
     corridor_turn_near: float = 0.45
     corridor_turn_min: float = 0.35
+    # Rate a sweep by the depth ratio of the corner's INNER apex (an outer border running across
+    # the lane lies a lane width beyond it) instead of its own row.
+    corridor_turn_apex: bool = False
+    # Inner-wall guard (0 = off): while the border on the inside of the turn is still traced below
+    # depth ratio wall_q and on past it, that turn's signal is capped at wall_cap (below the live
+    # controller's full-lock commit), so the offset terms keep the car in its lane until the apex.
+    corridor_wall_q: float = 0.0
+    corridor_wall_cap: float = 0.35
     # Control-value filters: EMA weight of a new frame; jumps beyond the gate wait one frame.
     corridor_offset_alpha: float = 0.65
     corridor_lookahead_alpha: float = 0.55
@@ -565,7 +573,7 @@ class CVLaneDetector(LaneDetector):
         half = w / 2.0
         offset = float(np.clip((near_x - half) / half, -1.0, 1.0))
         lookahead = float(np.clip((far_x - half) / half, -1.0, 1.0))
-        turn = self._turn_signal(sweeps, rh)
+        turn = self._turn_signal(sweeps, rh, trace)
         turn_raw = turn
         offset = self._filters[0].update(offset)
         lookahead = self._filters[1].update(lookahead)
@@ -704,25 +712,37 @@ class CVLaneDetector(LaneDetector):
         target = focal / max(y_far - horizon_row, 2.0) - focal / max(pts[0, 1] - horizon_row, 2.0)
         return float(np.interp(min(max(target, 0.0), cum[-1]), cum, pts[:, 0]))
 
-    def _turn_signal(self, sweeps, rh: int) -> float:
+    def _turn_signal(self, sweeps, rh: int, trace: Optional[Trace] = None) -> float:
         """-1 .. +1: a sharp turn ahead, from lane borders running sideways (``sweeps``), stronger
-        the nearer the bend (depth ratio of its row vs. the bottom row). The dash chain is NOT
-        used here: it may hop onto another part of the track; it shapes the lookahead instead."""
+        the nearer the bend (depth ratio of its row - or of the corner's inner apex, with
+        ``corridor_turn_apex`` - vs. the bottom row). The dash chain is NOT used here: it may hop
+        onto another part of the track; it shapes the lookahead instead. With ``corridor_wall_q``
+        a turn whose inner border still runs on beside the car stays below ``corridor_wall_cap``."""
         cfg = self.config
-        horizon = self._corridor.geometry.horizon_row
-        bottom = max((rh - 1) - horizon, 1.0)
+        tracker = self._corridor
 
-        def urgency(row: float) -> float:
-            q = (row - horizon) / bottom
+        def urgency(s) -> float:
+            q = (tracker.apex_ratio(s, rh, cfg.corridor_focal_px, cfg.width_slope) if cfg.corridor_turn_apex
+                 else tracker.depth_ratio(s.row, rh))
             k = np.clip((q - cfg.corridor_turn_far) / max(cfg.corridor_turn_near - cfg.corridor_turn_far, 1e-6),
                         0.0, 1.0)
             return cfg.corridor_turn_min + (1.0 - cfg.corridor_turn_min) * float(k)
 
-        evidence = [(s.direction, (0.85 if s.faint else 1.0) * urgency(s.row)) for s in sweeps]
+        if cfg.corridor_turn_apex:
+            # Rated by the apex: where the inner border's own turn is seen, the outer border of the
+            # same corner says nothing more (and its far row places the apex less exactly).
+            inner_dirs = {s.direction for s in sweeps if tracker.is_inner(s)}
+            sweeps = [s for s in sweeps if tracker.is_inner(s) or s.direction not in inner_dirs]
+        evidence = [(s.direction, (0.85 if s.faint else 1.0) * urgency(s)) for s in sweeps]
         if not evidence:
             return 0.0
         right = 1.0 - float(np.prod([1.0 - u for d, u in evidence if d > 0] or [1.0]))
         left = 1.0 - float(np.prod([1.0 - u for d, u in evidence if d < 0] or [1.0]))
+        if cfg.corridor_wall_q > 0.0 and trace is not None:
+            if right > cfg.corridor_wall_cap and tracker.inner_wall(trace, 1, rh, cfg.corridor_wall_q):
+                right = cfg.corridor_wall_cap
+            if left > cfg.corridor_wall_cap and tracker.inner_wall(trace, -1, rh, cfg.corridor_wall_q):
+                left = cfg.corridor_wall_cap
         return right - left
 
     def _rail_points(self, trace: Trace, sweeps) -> Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]:
