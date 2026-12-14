@@ -117,9 +117,20 @@ LIVE_CAMERA = {"horizon": 0.555, "roi_top": 0.60, "width_slope": 2.4, "learn_wid
 #    every corner had wound it to its +-14.5 % limit, which then steered the next straight (the
 #    side-to-side drift) and fought the next, opposite corner;
 #  * caps the D term at +-30 % so a one-frame offset jump cannot throw the wheel across.
+#
+# Eleventh run (Dec 2026, pink, video_1 clockwise + video_2 counter-clockwise top-down clips): the
+# lock never armed in the final 180-degree right hairpin, nor in the 90-degree left where video_2 ran
+# wide. In both the lane ahead leaned far enough (lookahead +0.73..+0.97 for 12 frames; -0.52..-0.94),
+# but the detector's turn signal - its cue - stayed at 0 or the wrong sign: a hairpin's outer border
+# runs ACROSS the whole view, which the sweep test rightly refuses as a corner direction. The wheel
+# sat at 54-84 % and the car drove off the sheet. Now a lane BENT that way (lookahead >= 0.3 beyond
+# the near offset) is a cue too: a car merely yawed on a straight shifts both points alike. On the
+# live detections of that run this arms the lock at the hairpin (0 -> 13 full-lock frames of 22) and
+# 5 frames earlier in the left 90, with no lock on any straight (none had a bend >= 0.2 at a lead
+# >= 0.45).
 # Light, dark and auto keep live_pid_config() as it is.
 PINK_LIVE_PID = {"corner_lock_on": 0.45, "corner_lock_off": 0.4, "corner_lock_frames": 2,
-                 "corner_lock_cue": 0.15, "corner_lock_memory_s": 0.6,
+                 "corner_lock_cue": 0.15, "corner_lock_memory_s": 0.6, "corner_lock_bend": 0.3,
                  "integral_zone": 0.25, "integral_bleed_s": 0.5, "derivative_limit": 30.0}
 
 
@@ -293,6 +304,23 @@ def live_rc_config(args: argparse.Namespace) -> RCConfig:
                     invert_steering=args.invert_steering, dry_run=args.dry_run)
 
 
+def steering_balance_note(rc: RCConfig, tolerance: float = 0.15) -> str | None:
+    """A warning when full left and full right lie unequally far from the trimmed center, else None.
+
+    Eleventh run (pink, --steer-center-byte 0x75, top-down clips tracked in sheet coordinates): full
+    left (0x40) was 53 bytes from straight, full right (0xC0) 75, and the car's full-lock turning
+    radius was 136-170 (left) vs 99-131 (right) in the same units - every left turn ran ~30-40 %
+    wider, too wide for the sheet's 180-degree left hairpin. A trim moves straight ahead, not the
+    servo's travel, so the lock bytes must move with it."""
+    left, right = rc.steer_center - rc.steer_left, rc.steer_right - rc.steer_center
+    if min(left, right) <= 0 or abs(left - right) <= tolerance * max(left, right):
+        return None
+    weak, fix = (("left", f"--steer-left-byte {max(rc.steer_center - right, 0):#04x}") if left < right
+                 else ("right", f"--steer-right-byte {min(rc.steer_center + left, 0xFF):#04x}"))
+    return (f"note             : full {weak} lock is {min(left, right)} bytes from center {rc.steer_center:#04x}, the other "
+            f"side {max(left, right)}: {weak} turns will be wider. For equal locks add {fix} (check with --test-hardware)")
+
+
 def any_byte(text: str) -> int:
     """``--steer-*-byte``: any byte 0x00..0xFF, written in hex (e.g. 0x40)."""
     try:
@@ -309,6 +337,9 @@ def cmd_live(args: argparse.Namespace) -> None:
     rc = live_rc_config(args)
     print(f"steering bytes   : left {rc.steer_left:#04x}, center {rc.steer_center:#04x}, right {rc.steer_right:#04x}"
           f"{' (inverted)' if rc.invert_steering else ''}")
+    note = steering_balance_note(rc)
+    if note:
+        print(note)
     print(f"throttle bytes   : stop {0x80:#x}, Speed > 0 % -> {rc.min_throttle:#x} .. {rc.max_throttle:#x}"
           f" (+{rc.steer_throttle_boost} at full steering lock)")
     if args.test_hardware:

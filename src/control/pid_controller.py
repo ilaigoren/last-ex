@@ -114,6 +114,11 @@ class PIDConfig:
     corner_lock_frames: int = 2
     corner_lock_cue: float = 0.0
     corner_lock_memory_s: float = 0.6
+    # ... or a BENT lane ahead counts as that cue too (0 = off): the lookahead leans that way by at
+    # least corner_lock_bend MORE than the near offset ((lookahead - offset) * direction). A car yawed
+    # on a straight shifts both points alike (bend ~0); in a corner the far point swings out alone.
+    # For a hairpin whose outer border runs ACROSS the view the detector reports no turn signal.
+    corner_lock_bend: float = 0.0
     # Integral anti-windup (0 = off): integrate only while |error| <= integral_zone (a straight, the
     # car near the line) and not in a corner lock; outside it the integral decays toward zero with the
     # time constant integral_bleed_s (0 = it is just held).
@@ -182,7 +187,7 @@ class PIDController(Controller):
         self._lost_time = 0.0
         self._found_streak += 1
 
-        lock = self._corner_lock(detection.lookahead_offset, detection.curvature, dt)
+        lock = self._corner_lock(detection.lookahead_offset, detection.curvature, dt, detection.offset)
         error = cfg.near_weight * detection.offset + cfg.far_weight * detection.lookahead_offset
         if cfg.glitch_filter:
             self._errors.append(error)
@@ -293,13 +298,15 @@ class PIDController(Controller):
             return curvature
         return self._hold_dir * self._hold_level
 
-    def _corner_lock(self, lookahead: float, curvature: float, dt: float) -> int:
+    def _corner_lock(self, lookahead: float, curvature: float, dt: float, offset: float = 0.0) -> int:
         """Direction of the corner lock (+1 right, -1 left, 0 none) - see ``corner_lock_on``."""
         cfg = self.config
         if cfg.corner_lock_on <= 0.0:
             return 0
         for d in (1, -1):
             seen = cfg.corner_lock_cue <= 0.0 or curvature * d >= cfg.corner_lock_cue
+            if cfg.corner_lock_bend > 0.0 and (lookahead - offset) * d >= cfg.corner_lock_bend:
+                seen = True
             self._cue_age[d] = 0.0 if seen else self._cue_age[d] + dt
         lead = (1 if lookahead > 0.0 else -1) if abs(lookahead) >= cfg.corner_lock_on else 0
         self._lead_frames = self._lead_frames + 1 if lead and lead == self._lead_dir else int(lead != 0)

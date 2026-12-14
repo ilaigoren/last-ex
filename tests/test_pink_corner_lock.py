@@ -36,7 +36,7 @@ def _wheels(cfg, detections):
 
 def test_extras_are_off_for_the_simulator_and_for_light_dark_and_auto():
     for cfg in (PIDConfig(), live_pid_config()):
-        assert (cfg.corner_lock_on, cfg.integral_zone, cfg.derivative_limit) == (0.0, 0.0, 0.0)
+        assert (cfg.corner_lock_on, cfg.integral_zone, cfg.derivative_limit, cfg.corner_lock_bend) == (0.0,) * 4
     for theme in ("light", "dark", "auto", None):
         assert main.live_pid_base(theme) == live_pid_config()
     pink = _pink()
@@ -78,16 +78,62 @@ def test_lock_ends_when_the_lane_ahead_straightens(direction):
 
 def test_no_lock_without_a_corner_cue():
     """A car recovering at an angle on a straight leans the lookahead just as far, but the detector
-    shows no corner: no full lock."""
-    wheels = _wheels(_pink(), [_seen(0.0, 0.6, 0.0)] * 15)
-    assert max(wheels) < 60.0
+    shows no corner - and a yaw shifts the near and far points alike (no bend): no full lock."""
+    wheels = _wheels(_pink(), [_seen(0.5, 0.6, 0.0)] * 15)
+    assert max(wheels) < 100.0 and not any(w == 100.0 for w in wheels)
+    pid = PIDController(_pink())
+    for x in [_seen(0.5, 0.6, 0.0)] * 15:
+        pid.compute_controls(x, DT)
+    assert pid._lock_dir == 0
+    # Without the bend cue only the turn signal arms the lock, whatever the lane looks like.
+    no_bend = dataclasses.replace(_pink(), corner_lock_bend=0.0)
+    assert max(_wheels(no_bend, [_seen(0.0, 0.6, 0.0)] * 15)) < 60.0
+
+
+# Eleventh run (outputs/live, f697-f709): the final 180-degree right hairpin, seen from the inside of
+# the lane. The island's tip passes at the bottom right and the outer border runs ACROSS the view, so
+# the turn signal stays at 0 (slightly negative); only the lookahead, bent far past the near offset,
+# shows the U-turn. Live: the wheel peaked at 69 % of right lock and the car drove off the sheet.
+HAIRPIN = [(-0.418, 0.433, -0.034), (-0.463, 0.726, -0.024), (-0.366, 0.779, -0.016), (-0.273, 0.721, -0.012),
+           (-0.168, 0.740, -0.008), (-0.082, 0.861, -0.006), (0.495, 0.931, -0.004)]
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_a_bent_lane_arms_the_lock_without_a_turn_signal(direction):
+    d = direction
+    seq = [_seen(-0.15 * d, -0.1 * d)] * 5 + [_seen(o * d, la * d, c * d) for o, la, c in HAIRPIN]
+    wheels = _wheels(_pink(), seq)
+    assert all(w * d == 100.0 for w in wheels[5 + 3:])      # full lock from the 2nd lead frame on
+    old = _wheels(dataclasses.replace(_pink(), corner_lock_bend=0.0), seq)
+    assert max(w * d for w in old[5:]) < 80.0                # the old cue never came: partial lock
+
+
+def test_a_bend_the_other_way_does_not_arm_the_lock():
+    """The far point leans right, but LESS than the near one (the car is left of a lane that comes
+    back straight): no bend toward the lean, no lock."""
+    pid = PIDController(_pink())
+    for x in [_seen(0.9, 0.6, 0.0)] * 10:
+        pid.compute_controls(x, DT)
+    assert pid._lock_dir == 0
+
+
+def test_a_small_bend_does_not_arm_the_lock():
+    cfg = _pink()
+    pid = PIDController(cfg)
+    for x in [_seen(0.6 - cfg.corner_lock_bend + 0.05, 0.6, 0.0)] * 10:
+        pid.compute_controls(x, DT)
+    assert pid._lock_dir == 0
 
 
 def test_a_stale_cue_does_not_arm_the_lock():
     cfg = _pink()
     stale = int(cfg.corner_lock_memory_s / DT) + 3
-    seq = [_seen(0.0, 0.0, 0.3)] + [_seen(0.0, 0.0)] * stale + [_seen(0.0, 0.6)] * 5
-    assert max(_wheels(cfg, seq)) < 60.0
+    # The lead: the car yawed (near and far alike, no bend), so only the stale turn signal could arm it.
+    seq = [_seen(0.0, 0.0, 0.3)] + [_seen(0.0, 0.0)] * stale + [_seen(0.5, 0.6)] * 5
+    pid = PIDController(cfg)
+    for x in seq:
+        pid.compute_controls(x, DT)
+    assert pid._lock_dir == 0
 
 
 def test_a_single_frame_lead_does_not_lock():
@@ -136,7 +182,36 @@ def test_simulator_controller_is_unchanged_by_the_new_fields():
     seq = [_seen(0.0, 0.6, 0.3)] * 5 + [LOST] * 3 + [_seen(0.4, -0.2)] * 5
     a = PIDController(PIDConfig())
     b = PIDController(dataclasses.replace(PIDConfig(), corner_lock_off=0.4, corner_lock_cue=0.15,
+                                          corner_lock_bend=0.3,
                                           integral_bleed_s=0.5))  # inert while on / zone are 0
     for x in seq:
         ca, cb = a.compute_controls(x, DT), b.compute_controls(x, DT)
         assert (ca.wheel, ca.speed) == (cb.wheel, cb.speed)
+
+
+# ---------------------------------------------------------------- steering lock balance (live)
+def _rc(**kw):
+    return main.RCConfig(dry_run=True, **kw)
+
+
+def test_steering_note_flags_a_trim_that_shortens_one_lock():
+    """Eleventh run: --steer-center-byte 0x75 left full left (0x40) 53 bytes from straight and full
+    right (0xC0) 75 - left turns measured 30-40 % wider. The note gives the symmetric byte."""
+    note = main.steering_balance_note(_rc(steer_center=0x75))
+    assert note is not None and "left" in note and "--steer-left-byte 0x2a" in note
+    note = main.steering_balance_note(_rc(steer_center=0x8B))
+    assert note is not None and "--steer-right-byte 0xd6" in note
+
+
+def test_steering_note_is_quiet_for_balanced_or_slightly_trimmed_locks():
+    assert main.steering_balance_note(_rc()) is None                     # defaults 0x40 / 0x80 / 0xC0
+    assert main.steering_balance_note(_rc(steer_center=0x7C)) is None    # 60 vs 68 bytes: within 15 %
+    assert main.steering_balance_note(_rc(steer_left=0x2A, steer_center=0x75)) is None
+
+
+def test_live_prints_the_steering_note_with_the_hardware_test(monkeypatch, capsys):
+    monkeypatch.setattr(main, "run_hardware_test", lambda actuator: actuator.stop())
+    assert main.main(["live", "--test-hardware", "--dry-run", "--steer-center-byte", "0x75"]) == 0
+    assert "--steer-left-byte 0x2a" in capsys.readouterr().out
+    assert main.main(["live", "--test-hardware", "--dry-run"]) == 0
+    assert "note" not in capsys.readouterr().out
