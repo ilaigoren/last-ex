@@ -502,10 +502,12 @@ def test_live_dry_run_writes_diagnostics_with_the_real_bytes(tmp_path):
     assert main.main(["live", "--url", str(WHITE_TRACK), "--dry-run", "--headless", "--max-frames", "20",
                       "--track-theme", "light", "--out", str(out)]) == 0
     rows = (out / "diagnostics.csv").read_text(encoding="utf-8").splitlines()
-    assert rows[0].startswith("time,frame,found,confidence,offset,lookahead,wheel,speed,steering_byte,throttle_byte")
+    assert rows[0].startswith("time,frame,found,confidence,offset,lookahead,curvature,wheel,speed,steering_byte,"
+                              "throttle_byte")
     assert len(rows) == len((out / "log.csv").read_text(encoding="utf-8").splitlines())
+    col = rows[0].split(",").index("throttle_byte")
     first = rows[1].split(",")
-    assert first[9] == "0x80"  # start-confirm: does not drive on the very first frame
-    throttles = [int(r.split(",")[9], 16) for r in rows[1:]]
+    assert first[col] == "0x80"  # start-confirm: does not drive on the very first frame
+    throttles = [int(r.split(",")[col], 16) for r in rows[1:]]
     assert all(t == 0x80 or DEFAULT_MIN_THROTTLE <= t <= DEFAULT_MAX_THROTTLE + 4 for t in throttles)  # + boost 4
     assert rows[0].endswith(",mode") and all(r.endswith(",AUTO") for r in rows[1:])  # who drove

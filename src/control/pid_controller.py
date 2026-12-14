@@ -94,6 +94,13 @@ class PIDConfig:
     # |curvature| below this adds no feed-forward steering (it still slows the car): a corner
     # seen far ahead must not pull the car toward its inner border. 0 = feed-forward from 0.
     curve_feed_from: float = 0.0
+    # Turn hold (with turn_commit): a committed turn stays committed for up to turn_hold_s after
+    # the turn signal last reached turn_commit (the corner's sweeping border is seen only on some
+    # frames of the real stream), at the strongest signal of that commit. It ends early once the
+    # lane ahead no longer lies toward the turn (lookahead * direction < turn_hold_exit) or the
+    # signal turns the other way (|curvature| >= curve_feed_from). 0 = off.
+    turn_hold_s: float = 0.0
+    turn_hold_exit: float = 0.0
 
 
 class PIDController(Controller):
@@ -117,6 +124,9 @@ class PIDController(Controller):
         self._speed = 0.0       # last speed sent (rise limit, entry coast)
         self._fast_time = 0.0   # how long the car has been driving at >= coast_from_speed
         self._coast_left = 0.0  # seconds of entry coast still to go
+        self._hold_left = 0.0   # turn hold: seconds left, direction (+1 right), held signal
+        self._hold_dir = 0
+        self._hold_level = 0.0
 
     def compute_controls(self, detection: DetectionResult, dt: float) -> ControlCommand:
         cfg = self.config
@@ -135,6 +145,7 @@ class PIDController(Controller):
             self._found_streak = 0
             self._curves.clear()
             self._coast_left = 0.0  # the bridging crawl is slow already
+            self._hold_left = max(0.0, self._hold_left - dt)  # the held wheel is kept below anyway
             speed = cfg.lost_speed if self._lost_time < cfg.lost_timeout_s else 0.0
             if cfg.start_confirm_frames > 0 and (speed <= 0.0 or self._parked):
                 self._parked = True
@@ -159,12 +170,13 @@ class PIDController(Controller):
         if cfg.progressive_gain > 0.0:
             p_term *= 1.0 + cfg.progressive_gain * abs(error)
         target = p_term + cfg.ki * self._integral + cfg.kd * derivative
+        curvature = self._held_curvature(detection, dt)
         committed = (cfg.curve_gain > 0.0 and cfg.turn_commit > 0.0
-                     and abs(detection.curvature) >= cfg.turn_commit)
-        if cfg.curve_gain > 0.0 and abs(detection.curvature) >= cfg.curve_feed_from:
+                     and abs(curvature) >= cfg.turn_commit)
+        if cfg.curve_gain > 0.0 and abs(curvature) >= cfg.curve_feed_from:
             # Feed-forward for a sharp turn the detector sees coming (a border running sideways):
             # the offsets alone say "stay on the line" until the car is already in the corner.
-            feed = cfg.curve_gain * detection.curvature
+            feed = cfg.curve_gain * curvature
             target += feed
             if committed:
                 # A confirmed corner: steer into it decisively. Turning in early puts the car on the
@@ -183,7 +195,7 @@ class PIDController(Controller):
             # The lane ahead bends (far point off-center, or pointing away from the near one):
             # slow down now, not once the car already steers hard.
             curve = max(abs(detection.lookahead_offset), abs(detection.lookahead_offset - detection.offset),
-                        abs(detection.curvature))
+                        abs(curvature))
             if cfg.glitch_filter:
                 self._curves.append(curve)
                 if len(self._curves) == 3:
@@ -214,6 +226,30 @@ class PIDController(Controller):
             else:
                 self._parked = False
         return ControlCommand(wheel=self._wheel, speed=self._track_speed(speed, dt))
+
+    def _held_curvature(self, detection: DetectionResult, dt: float) -> float:
+        """The turn signal to steer by: the detector's, or a committed turn held through the
+        frames on which the corner's border is not seen (``turn_hold_s``)."""
+        cfg = self.config
+        curvature = detection.curvature
+        if cfg.turn_hold_s <= 0.0 or cfg.turn_commit <= 0.0:
+            return curvature
+        direction = 1 if curvature > 0.0 else -1
+        if abs(curvature) >= cfg.turn_commit:
+            if direction != self._hold_dir or self._hold_left <= 0.0:
+                self._hold_level = 0.0
+            self._hold_dir = direction
+            self._hold_level = max(self._hold_level, abs(curvature))
+            self._hold_left = cfg.turn_hold_s
+            return curvature
+        if self._hold_left <= 0.0:
+            return curvature
+        self._hold_left -= dt
+        opposite = curvature * self._hold_dir < 0.0 and abs(curvature) >= cfg.curve_feed_from
+        if opposite or detection.lookahead_offset * self._hold_dir < cfg.turn_hold_exit:
+            self._hold_left = 0.0  # the lane ahead is straight again (or turns the other way)
+            return curvature
+        return self._hold_dir * self._hold_level
 
     def _track_speed(self, speed: float, dt: float) -> float:
         """Remember the speed sent (rise limit) and how long the car has been fast (entry coast)."""
@@ -286,6 +322,17 @@ def live_pid_config() -> PIDConfig:
     offset terms keep the car in its lane until the corner commits. The offset gain is unchanged:
     a stronger near term (x1.3-1.8) centered better at 160 ms of delay but left the track 45-66
     times at 240 ms in the real-car check.
+
+    Eighth run (outputs/live, top-down video_1): the first clean 90-degree corner, but the two
+    hairpins and the other right 90 ran wide. In those corners the turn signal reached the commit on
+    1-3 frames only (the corner's sweeping border shows on about one frame in three of the stream),
+    so full lock lasted ~0.1 s, shorter than the delay, and between sightings the offset terms
+    steered straight or even left (the car rode on the inner side of the lane: at "straight" it
+    pulls right, and left commands up to ~16 bytes did not move it); in the corner it made, the
+    signal held for 9 frames in a row. ``turn_hold_s`` keeps such a commit through the gaps; it is
+    OFF here: in a closed-loop model of this track (scratch tooling) a longer commit cut the inner
+    corner more often, so it is left for an A/B on the car (``--pid`` JSON, e.g.
+    {"turn_hold_s": 0.2, "turn_hold_exit": 0.15}) with diagnostics.csv now logging the signal.
 
     Second run: the pulse throttle of the first preset made the car crawl and stall under steering
     load, so the car drives continuously in curves, steers progressively harder in bends, and rides

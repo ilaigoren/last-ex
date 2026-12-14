@@ -791,6 +791,10 @@ class CVLaneDetector(LaneDetector):
                 f.reset()
             for r in self._rails:
                 r.reset()
+            # Forget the half-widths learned on the last lane too: a hand-drawn track is wider in
+            # some parts than others, and a fresh start traced against another part's widths may
+            # never match, so the lane would stay lost for good (nothing is learned while lost).
+            self._corridor = None
         self._corridor_last = None
         return self._lost(roi_top_px)
 

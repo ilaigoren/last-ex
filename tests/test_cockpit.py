@@ -538,6 +538,7 @@ def test_live_gui_dry_run_starts_stopped_and_logs_who_drove(tmp_path):
                       "--track-theme", "light", "--out", str(out)]) == 0
     rows = (out / "diagnostics.csv").read_text(encoding="utf-8").splitlines()
     assert rows[0].endswith(",mode") and len(rows) >= 6, rows
+    col = rows[0].split(",").index("throttle_byte")
     first = [r.split(",") for r in rows[1:6]]
-    assert all(r[9] == "0x80" and r[-1] == "MANUAL" for r in first), first  # MANUAL, stopped
+    assert all(r[col] == "0x80" and r[-1] == "MANUAL" for r in first), first  # MANUAL, stopped
     assert (out / "log.csv").exists()

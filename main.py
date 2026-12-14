@@ -196,14 +196,14 @@ class LiveDiagnostics:
     """``diagnostics.csv`` next to log.csv in live mode: what the car saw and was sent, per frame.
 
     log.csv keeps the assignment's 4 columns; this file adds what a real-car debrief needs:
-    was the lane found, the offsets, the exact bytes, how fresh the video frame was and where
+    was the lane found, the offsets, the turn signal (``curvature``, as in the replay's file), the exact bytes, how fresh the video frame was and where
     the PC spent its time (ms): ``frame_age_ms`` = frame waited for the loop, ``vision_ms``,
     ``control_ms``, ``send_ms`` (UDP), ``pc_latency_ms`` = frame arrived -> packet sent (all of
     the PC's share of the delay), ``post_ms`` = render + record + GUI in the background thread
     (not on the control path) and ``post_backlog`` = frames waiting for it.
     """
 
-    COLUMNS = ("time", "frame", "found", "confidence", "offset", "lookahead", "wheel", "speed",
+    COLUMNS = ("time", "frame", "found", "confidence", "offset", "lookahead", "curvature", "wheel", "speed",
                "steering_byte", "throttle_byte", "stream_fps", "frame_age_ms", "buffer_lag_ms", "skipped",
                "vision_ms", "control_ms", "send_ms", "pc_latency_ms", "post_ms", "post_backlog", "mode")
     TIMINGS = ("vision_ms", "control_ms", "send_ms", "pc_latency_ms", "post_ms", "post_backlog")
@@ -223,8 +223,8 @@ class LiveDiagnostics:
         fmt = lambda v, d=1: "" if v is None else f"{v:.{d}f}"  # noqa: E731
         stages = ",".join(fmt(timing.get(k), 2) for k in self.TIMINGS)
         self._file.write(f"{packet.timestamp:.3f},{packet.index},{int(detection.found)},{detection.confidence:.2f},"
-                         f"{detection.offset:.3f},{detection.lookahead_offset:.3f},{command.wheel_percent:.1f},"
-                         f"{command.speed:.1f},{steering:#04x},{throttle:#04x},{fmt(st['stream_fps'])},"
+                         f"{detection.offset:.3f},{detection.lookahead_offset:.3f},{detection.curvature:.3f},"
+                         f"{command.wheel_percent:.1f},{command.speed:.1f},{steering:#04x},{throttle:#04x},{fmt(st['stream_fps'])},"
                          f"{fmt(st['frame_age_ms'])},{fmt(st['buffer_lag_ms'])},{int(st['skipped'] or 0)},"
                          f"{stages},{self.mode()}\n")
 

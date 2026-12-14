@@ -589,3 +589,56 @@ def test_detector_reports_rails_in_full_frame_pixels():
         arr = np.array(pts)
         assert (arr[:, 0] >= 0).all() and (arr[:, 0] < W).all()
         assert (arr[:, 1] >= r.roi_top - 1).all() and (arr[:, 1] <= H).all()
+
+
+def test_lane_is_found_again_after_a_long_loss_even_if_the_learned_widths_no_longer_fit():
+    """Round 8 (closed-loop model of the hand-drawn white track): the half-widths learned on one
+    part of the track (the lane is 2-4 camera heights wide there and the dashes are off-center) made
+    a fresh start on a narrower part fail every frame, and nothing is learned while lost: the lane
+    stayed lost for good. After a long loss the detector now starts again from the preset widths."""
+    det = live_detector()
+    for _ in range(5):
+        det.detect(straight())
+    geo = det._corridor.geometry
+    geo.pl, geo.ql, geo.pr, geo.qr = geo.pl * 1.4, geo.ql * 1.4, geo.pr * 0.68, geo.qr * 0.68
+    carpet = np.clip(np.full((H, W, 3), FLOOR, int) + np.random.default_rng(1).integers(-25, 26, (H, W, 1)),
+                     0, 255).astype(np.uint8)
+    assert not any(det.detect(carpet).found for _ in range(12))  # off the sheet (held up, carried)
+    found = [det.detect(straight(cam_x=0.1)).found for _ in range(4)]
+    assert all(found), found
+
+
+def _hold_wheels(cfg, frames):
+    """Wheel per frame for (curvature, lookahead) inputs at 25 fps."""
+    pid = PIDController(cfg)
+    pid._parked = False
+    return [pid.compute_controls(DetectionResult(found=True, confidence=1.0, curvature=c, lookahead_offset=la),
+                                 0.04).wheel for c, la in frames]
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_turn_hold_keeps_a_flickering_corner_committed(direction):
+    """Opt-in ``turn_hold_s``: on the real stream a corner's sweeping border is seen on about one
+    frame in three, so the commit fell away after 2-3 frames (eighth run). Held, the wheel stays at
+    lock between sightings while the lane ahead still lies toward the turn, and lets go after the
+    hold time, at once when the lookahead swings back, or when the signal turns the other way."""
+    d = direction
+    cfg = dataclasses.replace(live_pid_config(), turn_hold_s=0.2, turn_hold_exit=0.15)
+    flicker = [(d * 0.8, d * 0.5), (0.0, d * 0.5), (0.0, d * 0.5), (d * 0.8, d * 0.5), (0.0, d * 0.5)]
+    held = _hold_wheels(cfg, flicker)
+    plain = _hold_wheels(live_pid_config(), flicker)
+    assert all(d * w >= 95.0 for w in held[1:]), held  # (frame 1: the wheel's rate limit, 80 %)
+    assert d * plain[2] < 60.0  # without the hold the wheel falls away between sightings
+    # released after the hold time (0.2 s = 5 frames)
+    long_gap = _hold_wheels(cfg, [(d * 0.8, d * 0.5)] + [(0.0, d * 0.5)] * 8)
+    assert d * long_gap[4] >= 95.0 and d * long_gap[-1] < 60.0, long_gap
+    # released at once when the lane ahead is straight again
+    straight_again = _hold_wheels(cfg, [(d * 0.8, d * 0.5), (0.0, 0.0), (0.0, 0.0)])
+    assert d * straight_again[2] < d * straight_again[1] < 80.0, straight_again  # unwinds at once
+    # released by a turn signal the other way
+    other_way = _hold_wheels(cfg, [(d * 0.8, d * 0.5), (-d * 0.45, d * 0.5), (-d * 0.45, d * 0.5)])
+    assert d * other_way[-1] < 0.0, other_way
+
+
+def test_turn_hold_is_off_by_default():
+    assert PIDConfig().turn_hold_s == 0.0 and live_pid_config().turn_hold_s == 0.0
