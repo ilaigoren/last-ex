@@ -101,6 +101,34 @@ LIVE_CAMERA = {"horizon": 0.555, "roi_top": 0.60, "width_slope": 2.4, "learn_wid
                "corridor_uturn_frames": 20, "corridor_uturn_settle": 0.4}
 
 
+# Tenth run (Dec 2026, pink track, outputs/live + top-down video_1 at --max-throttle 0x97 and video_2
+# slower): the car left the track at a 180-degree hairpin on every lap (and the slow run in a
+# 90-degree left). Every corner of this sheet is tighter than the car's tightest turn (full lock:
+# ~92 px radius right, ~115 px left in the top-down view; the hairpins' centre line ~67 px), so any
+# partial lock runs wide - yet the turn signal reached the commit on 0-9 frames per corner and the
+# wheel sat at full lock on only ~51 % of corner frames: the D term (offset jumps, up to +-237 %)
+# and the near offset pulled it back mid-corner. Slowing down does not shrink a turning circle
+# that is set by the steering stops (the slower run ran just as wide and stalled to a crawl at full
+# lock). The pink controller therefore
+#  * holds FULL lock once the lane ahead leans >= 0.45 into a turn on 2 frames in a row and the
+#    detector has seen that corner (turn signal >= 0.15 that way within 0.6 s), until the lane
+#    ahead is back within 0.4 of straight (``corner_lock_*``);
+#  * integrates only near the line (|error| <= 0.25, else the integral bleeds off in ~0.5 s):
+#    every corner had wound it to its +-14.5 % limit, which then steered the next straight (the
+#    side-to-side drift) and fought the next, opposite corner;
+#  * caps the D term at +-30 % so a one-frame offset jump cannot throw the wheel across.
+# Light, dark and auto keep live_pid_config() as it is.
+PINK_LIVE_PID = {"corner_lock_on": 0.45, "corner_lock_off": 0.4, "corner_lock_frames": 2,
+                 "corner_lock_cue": 0.15, "corner_lock_memory_s": 0.6,
+                 "integral_zone": 0.25, "integral_bleed_s": 0.5, "derivative_limit": 30.0}
+
+
+def live_pid_base(theme: str | None) -> PIDConfig:
+    """The live controller for a detector theme: ``live_pid_config()``, plus PINK_LIVE_PID on pink."""
+    base = live_pid_config()
+    return replace(base, **PINK_LIVE_PID) if theme == "pink" else base
+
+
 THEME_HELP = ("dark = navy road + white dashes, light = white sheet + thin black lines, pink = pink sheet + "
               "thin white (or black) lines, auto = dark or light, decided from the first second (default; a "
               "--vision-config keeps its own)")
@@ -152,7 +180,7 @@ def cmd_video_overlay(args: argparse.Namespace) -> None:
     # Load the configs first: a typo in --vision-config / --pid must not truncate an existing log.csv.
     live = getattr(args, "live_preset", False)
     detector = CVLaneDetector(load_vision(args, LaneDetectorConfig(**LIVE_CAMERA) if live else None))
-    controller = PIDController(load_pid(args.pid, live_pid_config() if live else None))
+    controller = PIDController(load_pid(args.pid, live_pid_base(detector.config.track_theme) if live else None))
     source = FileVideoSource(args.input, max_frames=args.max_frames)
     out_dir = args.out or str(Path("outputs") / Path(args.input).stem)
     if live and Path(out_dir).resolve() == Path(args.input).resolve().parent:
@@ -287,7 +315,7 @@ def cmd_live(args: argparse.Namespace) -> None:
         run_hardware_test(RCActuator(rc))  # no video needed; always ends with stop + center
         return
     detector = CVLaneDetector(load_vision(args, base=LaneDetectorConfig(**LIVE_CAMERA)))
-    controller = PIDController(load_pid(args.pid, base=live_pid_config()))
+    controller = PIDController(load_pid(args.pid, base=live_pid_base(detector.config.track_theme)))
     url = args.url or f"rtsp://{args.ip}/live/ch00_1"
     source = open_live_source(url, transport=args.rtsp_transport, backend=args.rtsp_backend)
     out_dir = args.out or str(Path("outputs") / "live")

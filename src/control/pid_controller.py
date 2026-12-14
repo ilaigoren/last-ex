@@ -101,6 +101,27 @@ class PIDConfig:
     # signal turns the other way (|curvature| >= curve_feed_from). 0 = off.
     turn_hold_s: float = 0.0
     turn_hold_exit: float = 0.0
+    # Corner lock (0 = off): once the lane ahead leans into a turn by >= corner_lock_on (lookahead *
+    # direction) on corner_lock_frames frames in a row, the wheel goes to FULL lock that way and stays
+    # there until the lane ahead has come back to within corner_lock_off of straight ahead (or leans the other way by corner_lock_on: an S-bend).
+    # For a track whose corners are all tighter than the car's smallest turning circle, where any
+    # partial lock in a corner runs wide.
+    # The lock arms only once the detector has also seen the corner: a turn signal (curvature) of at
+    # least corner_lock_cue that way within the last corner_lock_memory_s (0 = no cue needed). A car
+    # recovering at an angle on a straight leans the lookahead just as far, but shows no corner.
+    corner_lock_on: float = 0.0
+    corner_lock_off: float = 0.0
+    corner_lock_frames: int = 2
+    corner_lock_cue: float = 0.0
+    corner_lock_memory_s: float = 0.6
+    # Integral anti-windup (0 = off): integrate only while |error| <= integral_zone (a straight, the
+    # car near the line) and not in a corner lock; outside it the integral decays toward zero with the
+    # time constant integral_bleed_s (0 = it is just held).
+    integral_zone: float = 0.0
+    integral_bleed_s: float = 0.0
+    # Largest D-term contribution in Wheel % (0 = no limit): an offset that jumps (the trace moved to
+    # another line for a frame) must not kick the wheel across its range in one frame.
+    derivative_limit: float = 0.0
 
 
 class PIDController(Controller):
@@ -127,6 +148,10 @@ class PIDController(Controller):
         self._hold_left = 0.0   # turn hold: seconds left, direction (+1 right), held signal
         self._hold_dir = 0
         self._hold_level = 0.0
+        self._lock_dir = 0      # corner lock: direction held (+1 right), frames the lead has lasted
+        self._lead_dir = 0
+        self._lead_frames = 0
+        self._cue_age = {1: float("inf"), -1: float("inf")}  # seconds since a corner was seen each way
 
     def compute_controls(self, detection: DetectionResult, dt: float) -> ControlCommand:
         cfg = self.config
@@ -146,6 +171,9 @@ class PIDController(Controller):
             self._curves.clear()
             self._coast_left = 0.0  # the bridging crawl is slow already
             self._hold_left = max(0.0, self._hold_left - dt)  # the held wheel is kept below anyway
+            self._lead_dir = self._lead_frames = 0  # a corner lock stays (the wheel is kept anyway)
+            for d in self._cue_age:
+                self._cue_age[d] += dt
             speed = cfg.lost_speed if self._lost_time < cfg.lost_timeout_s else 0.0
             if cfg.start_confirm_frames > 0 and (speed <= 0.0 or self._parked):
                 self._parked = True
@@ -154,22 +182,33 @@ class PIDController(Controller):
         self._lost_time = 0.0
         self._found_streak += 1
 
+        lock = self._corner_lock(detection.lookahead_offset, detection.curvature, dt)
         error = cfg.near_weight * detection.offset + cfg.far_weight * detection.lookahead_offset
         if cfg.glitch_filter:
             self._errors.append(error)
             if len(self._errors) == 3:
                 error = sorted(self._errors)[1]
-        self._integral = clamp(self._integral + error * dt, -cfg.integral_limit, cfg.integral_limit)
+        if cfg.integral_zone > 0.0 and (abs(error) > cfg.integral_zone or lock):
+            # A corner (or the car far off the line): the integral is for a steady pull on a
+            # straight, and winding it up here would steer the next straight - and the next corner,
+            # often the other way - toward the inside of this one.
+            if cfg.integral_bleed_s > 0.0:
+                self._integral *= max(0.0, 1.0 - dt / cfg.integral_bleed_s)
+        else:
+            self._integral = clamp(self._integral + error * dt, -cfg.integral_limit, cfg.integral_limit)
         derivative = 0.0 if self._prev_error is None else (error - self._prev_error) / dt
         self._prev_error = error
         if cfg.derivative_alpha < 1.0:
             derivative = self._derivative = (cfg.derivative_alpha * derivative
                                              + (1.0 - cfg.derivative_alpha) * self._derivative)
+        d_term = cfg.kd * derivative
+        if cfg.derivative_limit > 0.0:
+            d_term = clamp(d_term, -cfg.derivative_limit, cfg.derivative_limit)
 
         p_term = cfg.kp * error
         if cfg.progressive_gain > 0.0:
             p_term *= 1.0 + cfg.progressive_gain * abs(error)
-        target = p_term + cfg.ki * self._integral + cfg.kd * derivative
+        target = p_term + cfg.ki * self._integral + d_term
         curvature = self._held_curvature(detection, dt)
         committed = (cfg.curve_gain > 0.0 and cfg.turn_commit > 0.0
                      and abs(curvature) >= cfg.turn_commit)
@@ -183,8 +222,11 @@ class PIDController(Controller):
                 # inside of the straight for a moment, and the offset terms would steer back out.
                 floor = cfg.turn_commit_gain * feed
                 target = max(target, floor) if feed > 0.0 else min(target, floor)
+        if lock:
+            target = lock * WHEEL_LIMIT  # in a corner: full lock, no partial-lock arc that runs wide
         target = clamp(target, -WHEEL_LIMIT, WHEEL_LIMIT)
-        rate = cfg.turn_commit_rate if committed and cfg.turn_commit_rate > 0.0 else cfg.max_wheel_rate
+        fast = (committed or lock) and cfg.turn_commit_rate > 0.0
+        rate = cfg.turn_commit_rate if fast else cfg.max_wheel_rate
         max_step = rate * dt
         self._wheel = clamp(target, self._wheel - max_step, self._wheel + max_step)
 
@@ -250,6 +292,26 @@ class PIDController(Controller):
             self._hold_left = 0.0  # the lane ahead is straight again (or turns the other way)
             return curvature
         return self._hold_dir * self._hold_level
+
+    def _corner_lock(self, lookahead: float, curvature: float, dt: float) -> int:
+        """Direction of the corner lock (+1 right, -1 left, 0 none) - see ``corner_lock_on``."""
+        cfg = self.config
+        if cfg.corner_lock_on <= 0.0:
+            return 0
+        for d in (1, -1):
+            seen = cfg.corner_lock_cue <= 0.0 or curvature * d >= cfg.corner_lock_cue
+            self._cue_age[d] = 0.0 if seen else self._cue_age[d] + dt
+        lead = (1 if lookahead > 0.0 else -1) if abs(lookahead) >= cfg.corner_lock_on else 0
+        self._lead_frames = self._lead_frames + 1 if lead and lead == self._lead_dir else int(lead != 0)
+        self._lead_dir = lead
+        armed = (self._lead_frames >= max(1, cfg.corner_lock_frames)
+                 and self._cue_age[lead] <= cfg.corner_lock_memory_s)
+        if self._lock_dir and (lookahead * self._lock_dir < cfg.corner_lock_off
+                               or (armed and lead == -self._lock_dir)):
+            self._lock_dir = 0  # the lane ahead is straight again (or bends the other way)
+        if not self._lock_dir and armed:
+            self._lock_dir = lead
+        return self._lock_dir
 
     def _track_speed(self, speed: float, dt: float) -> float:
         """Remember the speed sent (rise limit) and how long the car has been fast (entry coast)."""
@@ -333,6 +395,9 @@ def live_pid_config() -> PIDConfig:
     OFF here: in a closed-loop model of this track (scratch tooling) a longer commit cut the inner
     corner more often, so it is left for an A/B on the car (``--pid`` JSON, e.g.
     {"turn_hold_s": 0.2, "turn_hold_exit": 0.15}) with diagnostics.csv now logging the signal.
+
+    Tenth run (pink track): ``main.PINK_LIVE_PID`` adds the corner lock, integral anti-windup and
+    D-term cap on top of this preset for ``--track-theme pink`` only (see the comment there).
 
     Second run: the pulse throttle of the first preset made the car crawl and stall under steering
     load, so the car drives continuously in curves, steers progressively harder in bends, and rides
