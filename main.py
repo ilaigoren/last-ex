@@ -7,6 +7,7 @@
     python main.py benchmark
     python main.py tune --trials 20
     python main.py live --track-theme light --gui       # the real car, from the cockpit window
+    python main.py live --track-theme pink --gui        # ...on the pink sheet with white lines
     python main.py calibrate --input videos/2026110811243200.mp4   # race-day colour tuning
 
 Run ``python main.py <mode> --help`` for all options of a mode.
@@ -98,6 +99,11 @@ LIVE_CAMERA = {"horizon": 0.555, "roi_top": 0.60, "width_slope": 2.4, "learn_wid
                "corridor_turn_min": 0.2, "corridor_wall_q": 0.6, "corridor_wall_cap": 0.35,
                "corridor_wall_outer_q": 0.7, "corridor_wall_tip_q": 0.5, "corridor_wall_lead": 0.3,
                "corridor_uturn_frames": 20, "corridor_uturn_settle": 0.4}
+
+
+THEME_HELP = ("dark = navy road + white dashes, light = white sheet + thin black lines, pink = pink sheet + "
+              "thin white (or black) lines, auto = dark or light, decided from the first second (default; a "
+              "--vision-config keeps its own)")
 
 
 def load_vision(args: argparse.Namespace, base: LaneDetectorConfig | None = None) -> LaneDetectorConfig:
@@ -387,8 +393,7 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--pid", help="JSON file with PID settings (from 'tune')")
     v.add_argument("--vision-config", help="JSON file with detector settings (from 'calibrate')")
     v.add_argument("--track-theme", choices=THEMES,
-                   help="dark = navy road + white dashes, light = white road + black dashes, "
-                        "auto = decide from the first second (default; a --vision-config keeps its own)")
+                   help=THEME_HELP)
     v.add_argument("--live-preset", action="store_true",
                    help="replay a recorded live run (e.g. outputs/live/original.mp4) with the real car's camera "
                         "and controller settings ('live' mode) and also write diagnostics.csv; needs --out "
@@ -459,8 +464,7 @@ def build_parser() -> argparse.ArgumentParser:
                                   "(slow, continuous throttle, progressive steering - see live_pid_config)")
     lv.add_argument("--vision-config", help="JSON file with detector settings (from 'calibrate')")
     lv.add_argument("--track-theme", choices=THEMES,
-                   help="dark = navy road + white dashes, light = white road + black dashes, "
-                        "auto = decide from the first second (default; a --vision-config keeps its own)")
+                   help=THEME_HELP)
     lv.set_defaults(func=cmd_live)
 
     c = sub.add_parser("calibrate", help="tune the road colours / ROI with sliders (race day)")
@@ -468,8 +472,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--url", help=f"live stream to calibrate on (default {DEFAULT_RTSP_URL})")
     c.add_argument("--vision-config", help="start from this JSON instead of the defaults")
     c.add_argument("--track-theme", choices=THEMES,
-                   help="dark = navy road + white dashes, light = white road + black dashes, "
-                        "auto = decide from the first second (default; a --vision-config keeps its own)")
+                   help=THEME_HELP)
     c.add_argument("--save", default="outputs/calibrated_vision.json")
     c.set_defaults(func=cmd_calibrate)
 

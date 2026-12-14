@@ -39,19 +39,25 @@ def project(x, z, cam_x=0.0, yaw=0.0):
     return np.column_stack([W / 2 + F * xc / zc, HORIZON + F / zc])
 
 
+LIGHT_PALETTE = {"sheet": SHEET, "floor": FLOOR, "ink": INK, "wall": (160, 165, 170)}
+
+
 class Scene:
-    """A white sheet on a dark textured floor; black lines drawn on the ground."""
+    """A white sheet on a dark textured floor; black lines drawn on the ground. ``Scene.palette``
+    sets the colours (BGR) - the pink-track tests swap it for every scene they draw."""
+
+    palette = LIGHT_PALETTE
 
     def __init__(self, cam_x=0.0, yaw=0.0, sheet=((-6.0, 12.0), (0.3, 40.0)), seed=0):
         self.cam_x, self.yaw = cam_x, yaw
         rng = np.random.default_rng(seed)
         self.img = np.empty((H, W, 3), np.uint8)
-        self.img[:] = FLOOR
+        self.img[:] = self.palette["floor"]
         noise = rng.integers(-25, 26, (H, W, 1))  # carpet texture
         self.img = np.clip(self.img.astype(int) + noise, 0, 255).astype(np.uint8)
-        self.img[: int(HORIZON)] = (160, 165, 170)  # wall
+        self.img[: int(HORIZON)] = self.palette["wall"]
         (x0, x1), (z0, z1) = sheet
-        self.polygon([(x0, z0), (x1, z0), (x1, z1), (x0, z1)], SHEET)
+        self.polygon([(x0, z0), (x1, z0), (x1, z1), (x0, z1)], self.palette["sheet"])
 
     def _pts(self, xs, zs):
         p = project(xs, zs, self.cam_x, self.yaw)
@@ -72,7 +78,8 @@ class Scene:
         t = np.linspace(0.0, 1.0, 300)
         p = self._pts(xa + (xb - xa) * t, za + (zb - za) * t)
         if len(p) >= 2:
-            cv2.polylines(self.img, [np.round(p).astype(np.int32)], False, INK, thick, cv2.LINE_AA)
+            cv2.polylines(self.img, [np.round(p).astype(np.int32)], False, self.palette["ink"], thick,
+                          cv2.LINE_AA)
 
     def dashes(self, xa, za, xb, zb, start=0.0, dash=0.8, gap=0.8, skip=lambda x, z: False):
         length = float(np.hypot(xb - xa, zb - za))

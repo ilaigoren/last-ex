@@ -45,9 +45,15 @@ Track colour themes (``track_theme``):
     frame only counts as found when the scanlines locked onto at least ``light_min_dashes``
     dashes and white fills at least ``light_min_road_fraction`` of the ROI (a white wall or
     a hand in front of the lens is not a lane).
+  * ``pink``  - a PINK sheet with thin WHITE lines (black ones work too) on a floor of any
+    brightness: the same three-line corridor tracker as ``light`` (centering, inner-wall guard,
+    turn commit, hairpin), fed by colour instead of brightness - the sheet is its hue range
+    (``color_sheet_lower``/``color_sheet_upper``), and a line is anything thin that is less
+    coloured or darker than the sheet (see ``color_line_level``). Set it explicitly.
   * ``auto``  - votes over the first ``auto_theme_frames`` frames that show a mat (navy vs
     white pixels in the ROI; frames with neither, e.g. the car still in someone's hand,
     abstain) and then locks, so a moment of the camera pointing elsewhere cannot flip it.
+    It chooses between ``dark`` and ``light`` only.
 """
 
 from __future__ import annotations
@@ -157,7 +163,7 @@ class LaneDetectorConfig:
     draw_outlier_damping: float = 0.25
 
     # ---- track colour theme (see the module docstring)
-    track_theme: str = "dark"         # "dark" | "light" | "auto"
+    track_theme: str = "dark"         # "dark" | "light" | "pink" | "auto"
     auto_theme_frames: int = 25       # auto: votes needed (1 s at 25 fps), then locked
     # auto: a frame only votes when it shows enough of a mat - navy road covering this share of
     # the ROI (>= 45 % on the real play-mat videos), or white covering light_min_road_fraction
@@ -182,6 +188,22 @@ class LaneDetectorConfig:
     # (a dash of a sideways lane: mat above and below). Off = either direction counts, which
     # also lets pieces of the mat border pass (mat beside them along the border, floor beyond).
     light_perpendicular_dash_test: bool = False
+
+    # ---- pink theme: a COLOURED sheet with thin lines on it - white (or black) - on a floor of any
+    # brightness. Brightness cannot tell this sheet from its lines (white ink V ~255 vs pink ~238)
+    # nor from a light grey floor (V 150-190), but colour can: the sheet is the only strongly
+    # coloured surface, and ink of either colour is not (pink_track photo, Dec 2026: sheet hue 172,
+    # S 111-117; floor tiles hue 17-22, S 25; black marker and white paint both neutral).
+    # The sheet: HSV range; a lower hue above the upper one wraps past 179 (pink: 140..179 + 0..8;
+    # 140 keeps pink lit by the car's blue underbody LEDs, which pulls it toward purple).
+    color_sheet_lower: Tuple[int, int, int] = (140, 50, 60)
+    color_sheet_upper: Tuple[int, int, int] = (8, 255, 255)
+    # The image the thin-line step runs on: min(brightness, chroma), each scaled so the sheet sits
+    # at color_line_level - a line is anything thin that is darker OR less coloured than the sheet.
+    # chroma = S * V / (V + color_chroma_soft): black ink's hue is noise, so dark pixels count as
+    # uncoloured however saturated OpenCV calls them.
+    color_line_level: float = 180.0
+    color_chroma_soft: float = 60.0
 
     # ---- light theme: three-line corridor tracker (src/vision/corridor_tracker.py). Off = the
     # dash-only light detector above (kept for comparison / regression).
@@ -280,7 +302,9 @@ class LaneDetectorConfig:
         return replace(self, track_theme=theme)
 
 
-THEMES = ("auto", "dark", "light")
+THEMES = ("auto", "dark", "light", "pink")
+# Themes driven by the three-line corridor tracker (thin lines on a sheet; see _sheet_and_lines).
+SHEET_THEMES = ("light", "pink")
 
 
 def _fit_line(rows, xs, weights) -> Optional[Tuple[float, float]]:
@@ -379,7 +403,7 @@ class CVLaneDetector(LaneDetector):
     # ------------------------------------------------------------------ public
     @property
     def theme(self) -> str:
-        """The theme in use: ``dark`` or ``light`` (in auto mode: the current majority)."""
+        """The theme in use: ``dark``, ``light`` or ``pink`` (in auto mode: the current majority)."""
         return self._frame_theme
 
     @property
@@ -409,7 +433,7 @@ class CVLaneDetector(LaneDetector):
         cfg = self.config
         h0, w0 = frame.shape[:2]
         hsv, y0, h, w = self._prepare(frame)
-        if self._frame_theme == "light" and cfg.light_corridor:
+        if self._frame_theme == "pink" or (self._frame_theme == "light" and cfg.light_corridor):
             return self._detect_corridor(hsv, y0, h, w, frame.shape)
         masks = self._masks_from(hsv, y0, h, w)
         mask, y0 = masks.road, masks.roi_top
@@ -491,7 +515,8 @@ class CVLaneDetector(LaneDetector):
 
     # ----------------------------------------------------- light: corridor tracker
     def _detect_corridor(self, hsv: np.ndarray, y0: int, h: int, w: int, shape) -> DetectionResult:
-        """Light track: left border + dashed center + right border (see corridor_tracker.py)."""
+        """Sheet track (light / pink): left border + dashed center + right border (see
+        corridor_tracker.py). Only ``_sheet_and_lines`` knows the sheet's colours."""
         cfg = self.config
         h0, w0 = shape[:2]
         scale = w0 / float(w)
@@ -505,13 +530,8 @@ class CVLaneDetector(LaneDetector):
         tracker = self._corridor
         geo = tracker.geometry
 
-        # Not standing on the sheet (walls, hands, the floor): the same white gate as before.
-        lower = np.array(cfg.light_lower)
-        val = hsv[..., 2]
-        if cfg.light_relative_value > 0.0:
-            lower[2] = max(int(lower[2]), int(cfg.light_relative_value * np.percentile(val, 90)))
-        light = cv2.morphologyEx(cv2.inRange(hsv, lower, np.array(cfg.light_upper)), cv2.MORPH_OPEN,
-                                 self._open_kernel)
+        # Not standing on the sheet (walls, hands, the floor): lost at once.
+        light, val = self._sheet_and_lines(hsv)
         if cv2.countNonZero(light) < cfg.light_min_road_fraction * light.size:
             return self._corridor_lost(roi_top_px, hard=True)
         line, depth = extract_thin_lines(val, self._line_kernel, cfg.corridor_min_contrast,
@@ -922,7 +942,7 @@ class CVLaneDetector(LaneDetector):
 
     def _masks_from(self, hsv: np.ndarray, y0: int, h: int, w: int) -> _Masks:
         cfg = self.config
-        if self._frame_theme == "light":
+        if self._frame_theme in SHEET_THEMES:
             return self._light_masks(hsv, y0, h, w)
         asphalt = cv2.inRange(hsv, np.array(cfg.asphalt_lower), np.array(cfg.asphalt_upper))
         asphalt = cv2.morphologyEx(asphalt, cv2.MORPH_OPEN, self._open_kernel)
@@ -988,15 +1008,46 @@ class CVLaneDetector(LaneDetector):
         self._frame_theme = "light" if self._theme_votes[1] > self._theme_votes[0] else "dark"
         return self._frame_theme
 
-    def _light_masks(self, hsv: np.ndarray, y0: int, h: int, w: int) -> _Masks:
-        """Masks for a white road with BLACK dashes and black edge lines."""
+    def _sheet_and_lines(self, hsv: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """The sheet (uint8 mask) and the image its lines are DARK strokes in (uint8), per theme.
+
+        light: the white HSV range, and brightness itself (black ink on white).
+        pink: the sheet's hue range, and min(brightness, chroma) scaled so the sheet's median sits
+        at ``color_line_level``: white ink is as bright as the sheet but uncoloured, black ink is
+        both dark and (with ``color_chroma_soft``) uncoloured - either is a dark stroke here. The
+        floor is uncoloured too, so it reads dark, and the line step ignores it (``on_sheet``), as
+        it ignores the dark floor beyond a white sheet."""
         cfg = self.config
-        lower = np.array(cfg.light_lower)
-        if cfg.light_relative_value > 0.0 and hsv.size:
-            lower[2] = max(int(lower[2]), int(cfg.light_relative_value * np.percentile(hsv[..., 2], 90)))
-        light = cv2.inRange(hsv, lower, np.array(cfg.light_upper))
-        light = cv2.morphologyEx(light, cv2.MORPH_OPEN, self._open_kernel)
         val = hsv[..., 2]
+        if self._frame_theme != "pink":
+            lower = np.array(cfg.light_lower)
+            if cfg.light_relative_value > 0.0 and hsv.size:
+                lower[2] = max(int(lower[2]), int(cfg.light_relative_value * np.percentile(val, 90)))
+            light = cv2.inRange(hsv, lower, np.array(cfg.light_upper))
+            return cv2.morphologyEx(light, cv2.MORPH_OPEN, self._open_kernel), val
+        (h_lo, s_lo, v_lo), (h_hi, s_hi, v_hi) = cfg.color_sheet_lower, cfg.color_sheet_upper
+        if h_lo <= h_hi:
+            sheet = cv2.inRange(hsv, np.array((h_lo, s_lo, v_lo)), np.array((h_hi, s_hi, v_hi)))
+        else:  # the hue range wraps past 179 (pink / red)
+            sheet = cv2.bitwise_or(cv2.inRange(hsv, np.array((h_lo, s_lo, v_lo)), np.array((179, s_hi, v_hi))),
+                                   cv2.inRange(hsv, np.array((0, s_lo, v_lo)), np.array((h_hi, s_hi, v_hi))))
+        sheet = cv2.morphologyEx(sheet, cv2.MORPH_OPEN, self._open_kernel)
+        v = val.astype(np.float32)
+        chroma = hsv[..., 1].astype(np.float32) * v / (v + cfg.color_chroma_soft)
+        on = sheet[::2, ::2] > 0  # the sheet's own level (subsampled: plenty for a median)
+        if np.count_nonzero(on) >= 16:
+            v_ref, c_ref = float(np.median(v[::2, ::2][on])), float(np.median(chroma[::2, ::2][on]))
+        else:  # off the sheet: lost anyway (the caller's sheet gate), any scale will do
+            v_ref, c_ref = float(np.percentile(v, 90)), float(np.percentile(chroma, 90))
+        lines = np.minimum(v * (cfg.color_line_level / max(v_ref, 1.0)),
+                           chroma * (cfg.color_line_level / max(c_ref, 1.0)))
+        return sheet, np.clip(lines, 0, 255).astype(np.uint8)
+
+    def _light_masks(self, hsv: np.ndarray, y0: int, h: int, w: int) -> _Masks:
+        """Masks for a sheet track: a white (or pink) road with dark (or, on pink, white) dashes and
+        edge lines - dark strokes in the theme's line image (see ``_sheet_and_lines``)."""
+        cfg = self.config
+        light, val = self._sheet_and_lines(hsv)
         road_v = val[light > 0]
         dark = (val <= cfg.light_dash_value_ratio * float(np.median(road_v)) if road_v.size else
                 np.zeros_like(val, bool)) & (light == 0)

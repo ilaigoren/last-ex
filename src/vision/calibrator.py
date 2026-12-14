@@ -36,12 +36,15 @@ def config_from_sliders(base: LaneDetectorConfig, values: tuple) -> LaneDetector
     lower, upper = (h_lo, s_lo, v_lo), (h_hi, s_hi, v_hi)
     if base.track_theme == "light":
         return replace(base, light_lower=lower, light_upper=upper, roi_top=max(5, roi) / 100.0)
+    if base.track_theme == "pink":  # the sheet's range; H low > H high wraps past 179
+        return replace(base, color_sheet_lower=lower, color_sheet_upper=upper, roi_top=max(5, roi) / 100.0)
     return replace(base, asphalt_lower=lower, asphalt_upper=upper, roi_top=max(5, roi) / 100.0)
 
 
 def sliders_from_config(cfg: LaneDetectorConfig) -> tuple:
-    lower, upper = ((cfg.light_lower, cfg.light_upper) if cfg.track_theme == "light"
-                    else (cfg.asphalt_lower, cfg.asphalt_upper))
+    lower, upper = {"light": (cfg.light_lower, cfg.light_upper),
+                    "pink": (cfg.color_sheet_lower, cfg.color_sheet_upper)}.get(
+        cfg.track_theme, (cfg.asphalt_lower, cfg.asphalt_upper))
     return (*lower, *upper, int(round(cfg.roi_top * 100)))
 
 
