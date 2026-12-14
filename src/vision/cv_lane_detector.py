@@ -69,7 +69,7 @@ import numpy as np
 from src.interfaces.lane_detector import LaneDetector
 from src.models.data_models import DetectionResult
 from src.vision.corridor_tracker import (AMBIGUOUS, DASH, NONE, CorridorGeometry, CorridorTracker, RailSmoother,
-                                         SignalFilter, Trace, classify_blobs, extract_thin_lines)
+                                         SignalFilter, Trace, classify_blobs, demote_cut_dashes, extract_thin_lines)
 
 
 @dataclass
@@ -204,6 +204,22 @@ class LaneDetectorConfig:
     # uncoloured however saturated OpenCV calls them.
     color_line_level: float = 180.0
     color_chroma_soft: float = 60.0
+    # On the sheet at all: the sheet's share of the ROI (pink's light_min_road_fraction). Colour
+    # keeps the floor out of the sheet, so this share is honest - and on a sheet whose outer
+    # border runs close to its edge it falls to 0.14-0.3 at every outer corner, the lines still
+    # in plain view (pink run 1, Dec 2026: lost at 0.45 at four corners, and the car stopped).
+    # Off the sheet, carried, or a hand in front of the lens: 0-0.1.
+    color_min_sheet_fraction: float = 0.1
+    # The sheet is ONE colour: the hue of its pixels spreads little (inter-quartile range 2-9 on
+    # the driving frames of pink run 1, <= 12 at worst, blue LED glow included). Skin passes the
+    # pink hue range too, but spreads widely (10-33, median 26): a hand in front of the lens. Wider
+    # than this = not the sheet, lost at once (0 = off). Run 1 reported a lane on 74 of 111 frames
+    # of a hand at the lens, and its widths learned from them stuck (right side 59 px of 148).
+    color_max_hue_spread: float = 14.0
+    # Pink only: a blob cut by the image's side edge is never a DASH (see _detect_corridor). Pink's
+    # dashes are long for the dash model (1.0x its length, median; light's 0.6-0.75x), so a cut
+    # border tip passes as one. Off for light / dark: their behaviour stays exactly as it was.
+    color_cut_blobs_not_dashes: bool = True
 
     # ---- light theme: three-line corridor tracker (src/vision/corridor_tracker.py). Off = the
     # dash-only light detector above (kept for comparison / regression).
@@ -532,8 +548,12 @@ class CVLaneDetector(LaneDetector):
 
         # Not standing on the sheet (walls, hands, the floor): lost at once.
         light, val = self._sheet_and_lines(hsv)
-        if cv2.countNonZero(light) < cfg.light_min_road_fraction * light.size:
+        pink = self._frame_theme == "pink"
+        sheet_share = cv2.countNonZero(light) / float(max(light.size, 1))
+        if sheet_share < (cfg.color_min_sheet_fraction if pink else cfg.light_min_road_fraction):
             return self._corridor_lost(roi_top_px, hard=True)
+        if pink and cfg.color_max_hue_spread > 0.0 and self._hue_spread(hsv, light) > cfg.color_max_hue_spread:
+            return self._corridor_lost(roi_top_px, hard=True)  # skin, not the sheet: a hand at the lens
         line, depth = extract_thin_lines(val, self._line_kernel, cfg.corridor_min_contrast,
                                          cfg.corridor_rel_contrast, cfg.corridor_sheet_fraction)
         line_u8 = line.astype(np.uint8)
@@ -543,6 +563,12 @@ class CVLaneDetector(LaneDetector):
         horizon_y = y0 + geo.horizon_row  # absolute process rows
         kinds = classify_blobs(stats, centroids, y0, horizon_y, cfg.corridor_dash_len,
                                cfg.corridor_dash_len_per_d2, cfg.dash_min_area + 2)
+        if pink and cfg.color_cut_blobs_not_dashes:
+            # A blob cut by the image's left / right edge has an unknown length: not trusted as a dash
+            # (as in the dash-only light detector). Pink run 1, hairpin 2: the island's curved tip,
+            # cut by the edge, measured dash-sized, so the true lane counted 18 "dash on the border"
+            # rows and lost to a trace shifted one line over (the left border taken as the center).
+            demote_cut_dashes(kinds, stats, w)
         if n > 1:
             # A center dash lies inside the lane: white sheet on both sides of it (left/right, or
             # above/below for a sideways lane). Texture specks on the floor beside the sheet are
@@ -588,7 +614,13 @@ class CVLaneDetector(LaneDetector):
         trace = self._corridor_trace(rows, crossings, w, fresh)
         if trace is None:
             return self._corridor_lost(roi_top_px, hard=False)
-        tracker.learn(trace)
+        if sheet_share >= cfg.light_min_road_fraction:
+            # The lane's widths are learned only with the sheet filling the view (always so on the
+            # light track, whose gate is this share): a pink view past the sheet's edge, or of a
+            # sheet being carried, still steers but would teach a wrong width - and a side learned
+            # too narrow never sees its border again (pink run 1: the right side stuck at 59 px of
+            # 148). The straightness test uses the dashes on pink: see CorridorTracker.learn.
+            tracker.learn(trace, straight_from_dashes=pink)
 
         # Path: the traced center rows, then the dash chain beyond them (sideways dashes in a turn).
         extent = np.hypot(stats[:, cv2.CC_STAT_WIDTH], stats[:, cv2.CC_STAT_HEIGHT])
@@ -1042,6 +1074,19 @@ class CVLaneDetector(LaneDetector):
         lines = np.minimum(v * (cfg.color_line_level / max(v_ref, 1.0)),
                            chroma * (cfg.color_line_level / max(c_ref, 1.0)))
         return sheet, np.clip(lines, 0, 255).astype(np.uint8)
+
+    def _hue_spread(self, hsv: np.ndarray, sheet: np.ndarray) -> float:
+        """Inter-quartile range of the hue over the sheet's pixels (subsampled), unwrapped past 179
+        when the sheet's hue range wraps (pink: 140..179 + 0..8)."""
+        on = sheet[::2, ::2] > 0
+        if np.count_nonzero(on) < 16:
+            return 0.0
+        hue = hsv[::2, ::2, 0][on].astype(np.int16)
+        lo, hi = self.config.color_sheet_lower[0], self.config.color_sheet_upper[0]
+        if lo > hi:
+            hue = np.where(hue < lo, hue + 180, hue)
+        q25, q75 = np.percentile(hue, (25, 75))
+        return float(q75 - q25)
 
     def _light_masks(self, hsv: np.ndarray, y0: int, h: int, w: int) -> _Masks:
         """Masks for a sheet track: a white (or pink) road with dark (or, on pink, white) dashes and

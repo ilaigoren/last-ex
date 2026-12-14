@@ -91,6 +91,15 @@ def classify_blobs(stats: np.ndarray, centroids: np.ndarray, roi_top: int, horiz
     return kinds
 
 
+def demote_cut_dashes(kinds: np.ndarray, stats: np.ndarray, width: int) -> np.ndarray:
+    """A DASH that touches the image's left or right edge becomes AMBIGUOUS: what is in view of a
+    line cut by the edge says nothing of its length (a border's curved tip measures dash-sized)."""
+    left = stats[:, cv2.CC_STAT_LEFT]
+    cut = (left <= 0) | (left + stats[:, cv2.CC_STAT_WIDTH] >= width)
+    kinds[(kinds == DASH) & cut] = AMBIGUOUS
+    return kinds
+
+
 # ---------------------------------------------------------------------------- geometry
 @dataclass
 class CorridorGeometry:
@@ -407,13 +416,20 @@ class CorridorTracker:
                 t.center += float(np.interp(t.row, rows, bias))
 
     # -------------------------------------------------------------- geometry learning
-    def learn(self, trace: Trace) -> bool:
-        """Refine the half-widths from rows that saw the dash and a border (straight lanes only)."""
+    def learn(self, trace: Trace, straight_from_dashes: bool = False) -> bool:
+        """Refine the half-widths from rows that saw the dash and a border (straight lanes only).
+
+        ``straight_from_dashes``: judge "straight" by the dash crossings alone (when >= 5 rows saw
+        one). A gap row's center comes FROM the half-widths, so with a prior far off (a lane
+        wider than the camera prior: pink run 1, Dec 2026, half-widths 1.2-1.6x) the gap centers
+        sit 20-30 px off the dashes, the line always looks bent - and the widths never learn."""
         rows = trace.rows
         if len(rows) < 5:
             return False
-        r = np.array([t.row for t in rows])
-        x = np.array([t.center for t in rows])
+        ref = [t for t in rows if t.dash is not None] if straight_from_dashes else []
+        ref = ref if len(ref) >= 5 else rows
+        r = np.array([t.row for t in ref])
+        x = np.array([t.dash if straight_from_dashes and t.dash is not None else t.center for t in ref])
         coef = np.polyfit(r, x, 1)
         if float(np.sqrt(np.mean((np.polyval(coef, r) - x) ** 2))) > 4.0:
             return False  # bent: a scanline cuts the lane obliquely, its widths are inflated
