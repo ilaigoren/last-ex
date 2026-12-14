@@ -77,10 +77,27 @@ def load_pid(path: str | None, base: PIDConfig | None = None) -> PIDConfig:
 # border still runs on past depth ratio 0.6 the turn stays at 0.35: below the 0.4 commit, and
 # live_pid_config gives no feed-forward below it (it only slows the car). Full lock now comes
 # with the apex ~2.8 camera heights ahead.
+#
+# Ninth run (Dec 2026, top-down video_1): both 90-degree corners and the straights were clean, but
+# the car made only the first half of the 180-degree right hairpin and drove on straight off the
+# sheet. The inner-wall guard above held that turn at 0.35 on every frame (never a commit): the
+# hairpin's island tip is rounded and lies past where the U-turn must start, so its apex stalled at
+# depth ratio 0.47-0.58 instead of walking into the near zone as a 90-degree corner's does - while
+# the outer border, running across the lane in front, already put the apex at 0.78-0.98. With the
+# offset terms alone the wheel fell to 48-55 % half-way round. Now the guard lets go for a
+# hairpin: the outer border places the apex at >= 0.7, the island's trace ends at depth ratio 0.5
+# or nearer, and the lookahead already leans >= 0.3 into the turn (the dashes curve round the
+# tip; before a 90-degree corner they still run straight). Such a committed turn is then held at
+# its peak for up to 20 frames (~0.8 s) after the hairpin was last seen - unless the lane ahead
+# swings back (lookahead 0.4 below its peak, or past straight), the car cuts inside, or the other
+# way commits. On the replay of that run frames 0-623 (both 90-degree corners, all straights) are
+# unchanged; the U-turn's signal is committed from frame 624 instead of capped at 0.35.
 LIVE_CAMERA = {"horizon": 0.555, "roi_top": 0.60, "width_slope": 2.4, "learn_width": False,
                "light_relative_value": 0.75, "light_perpendicular_dash_test": True,
                "corridor_turn_apex": True, "corridor_turn_far": 0.4, "corridor_turn_near": 0.65,
-               "corridor_turn_min": 0.2, "corridor_wall_q": 0.6, "corridor_wall_cap": 0.35}
+               "corridor_turn_min": 0.2, "corridor_wall_q": 0.6, "corridor_wall_cap": 0.35,
+               "corridor_wall_outer_q": 0.7, "corridor_wall_tip_q": 0.5, "corridor_wall_lead": 0.3,
+               "corridor_uturn_frames": 20, "corridor_uturn_settle": 0.4}
 
 
 def load_vision(args: argparse.Namespace, base: LaneDetectorConfig | None = None) -> LaneDetectorConfig:

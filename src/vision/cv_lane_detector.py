@@ -224,6 +224,33 @@ class LaneDetectorConfig:
     # controller's full-lock commit), so the offset terms keep the car in its lane until the apex.
     corridor_wall_q: float = 0.0
     corridor_wall_cap: float = 0.35
+    # Hairpin (0 = off): the inner-wall guard does not hold a turn back once the OUTER border of
+    # the same turn, running across the lane in front, places the corner's apex at or past this
+    # depth ratio. Two apex estimates then disagree, and the inner border running on is a hairpin's
+    # island (its rounded tip lies beyond where a U-turn must start), not a wall beside a straight.
+    corridor_wall_outer_q: float = 0.0
+    # ... and only once the inner border's trace (the island) ends at this depth ratio or nearer:
+    # turning in while the tip is still far cuts across the island (closed-loop model).
+    corridor_wall_tip_q: float = 0.0
+    # ... and only while the (filtered) lookahead already leans into the turn by this much: the
+    # dashed centre line curves round a hairpin's island tip, so the lane ahead bends with it
+    # (live run 9: +0.35 .. +0.43), while in front of a 90-degree corner the dashes still run
+    # straight up to the corner (closed-loop model: +0.04 .. +0.22 - lifted there, it turned in early).
+    corridor_wall_lead: float = 0.0
+    # Hairpin hold (0 = off): once such a turn is committed (filtered signal >= uturn_arm), the
+    # signal stays at its peak for up to this many frames after the hairpin was last seen - a
+    # U-turn needs full lock for its whole 180 degrees, but its borders sweep only at the start.
+    # It ends early once the car has turned past the lane (the lane ahead lies the other way:
+    # lookahead * direction < -uturn_exit), cut inside (offset * direction < -uturn_inside), or the
+    # other way turns (signal <= -uturn_arm). While it holds, no hairpin the other way is recognised.
+    corridor_uturn_frames: int = 0
+    corridor_uturn_arm: float = 0.4
+    corridor_uturn_exit: float = 0.15
+    corridor_uturn_inside: float = 0.35
+    # ... or (0 = off) once the lookahead has fallen this far below its peak since the hold began:
+    # the lane ahead swings back to straight, so the turn is done. Round a hairpin it keeps leaning
+    # in until the exit; after a 90-degree corner taken for one it falls at once (closed-loop model).
+    corridor_uturn_settle: float = 0.0
     # Control-value filters: EMA weight of a new frame; jumps beyond the gate wait one frame.
     corridor_offset_alpha: float = 0.65
     corridor_lookahead_alpha: float = 0.55
@@ -343,6 +370,10 @@ class CVLaneDetector(LaneDetector):
                          SignalFilter(cfg.corridor_lookahead_alpha, cfg.corridor_gate),
                          SignalFilter(cfg.corridor_turn_attack, 0.3, release=cfg.corridor_turn_release))
         self._rails = (RailSmoother(), RailSmoother())
+        self._uturn_dir = 0       # hairpin hold: direction (+1 right), frames left, held signal
+        self._uturn_left = 0
+        self._uturn_level = 0.0
+        self._uturn_lead = 0.0
         self.corridor_debug: dict = {}  # last frame's trace / sweeps (tests, diagnostics)
 
     # ------------------------------------------------------------------ public
@@ -573,11 +604,12 @@ class CVLaneDetector(LaneDetector):
         half = w / 2.0
         offset = float(np.clip((near_x - half) / half, -1.0, 1.0))
         lookahead = float(np.clip((far_x - half) / half, -1.0, 1.0))
-        turn = self._turn_signal(sweeps, rh, trace)
-        turn_raw = turn
         offset = self._filters[0].update(offset)
         lookahead = self._filters[1].update(lookahead)
+        turn, hairpin = self._turn_signal(sweeps, rh, trace, lookahead)
+        turn_raw = turn
         turn = float(np.clip(self._filters[2].update(turn), -1.0, 1.0))
+        turn = self._hairpin_hold(turn, hairpin, offset, lookahead)
 
         # ---- drawing: smooth yellow centerline from the bottom edge, and the two borders
         curve = self._extend_to_bottom(self._arc_smooth(path_arr, cfg.draw_n_points), rh)
@@ -597,7 +629,8 @@ class CVLaneDetector(LaneDetector):
         self._corridor_age = 0
         self._corridor_coasted = 0
         self.corridor_debug = {"trace": trace, "sweeps": sweeps, "chain": chain, "path": path_arr,
-                               "turn_raw": turn_raw, "geometry": geo}
+                               "turn_raw": turn_raw, "geometry": geo, "hairpin": hairpin,
+                               "hairpin_hold": self._uturn_dir if self._uturn_left > 0 else 0}
         result = DetectionResult(found=True, offset=offset, lookahead_offset=lookahead, confidence=confidence,
                                  center_points=points, roi_top=roi_top_px, curvature=turn,
                                  left_points=to_px(left), right_points=to_px(right))
@@ -712,22 +745,42 @@ class CVLaneDetector(LaneDetector):
         target = focal / max(y_far - horizon_row, 2.0) - focal / max(pts[0, 1] - horizon_row, 2.0)
         return float(np.interp(min(max(target, 0.0), cum[-1]), cum, pts[:, 0]))
 
-    def _turn_signal(self, sweeps, rh: int, trace: Optional[Trace] = None) -> float:
+    def _turn_signal(self, sweeps, rh: int, trace: Optional[Trace] = None,
+                     lookahead: float = 0.0) -> Tuple[float, int]:
         """-1 .. +1: a sharp turn ahead, from lane borders running sideways (``sweeps``), stronger
         the nearer the bend (depth ratio of its row - or of the corner's inner apex, with
         ``corridor_turn_apex`` - vs. the bottom row). The dash chain is NOT used here: it may hop
         onto another part of the track; it shapes the lookahead instead. With ``corridor_wall_q``
-        a turn whose inner border still runs on beside the car stays below ``corridor_wall_cap``."""
+        a turn whose inner border still runs on beside the car stays below ``corridor_wall_cap`` -
+        unless (``corridor_wall_outer_q``) the outer border places the apex at hand: a hairpin.
+
+        Also returns the direction of a turn recognised as a hairpin this frame (+1 right, -1
+        left, 0 none), for ``_hairpin_hold``.
+
+        Hairpin (live run 9, Dec 2026, top-down video_1): the guard held the 180-degree right turn at
+        0.35 on every frame it was in view, so it never committed and the wheel fell back to
+        straight (48-55 %) halfway round - the car went on straight off the sheet. In a 90-degree
+        corner the inner apex walks down into the near zone and the guard lets go (corner 1 of that
+        run: apex at depth ratio 0.33 -> 0.66, commit at 0.66). A hairpin's island tip is rounded and
+        lies about a lane width past where the U-turn must start: its apex stalled at 0.47-0.58 and
+        then left the trace, while the outer border, running across the lane in front, already put
+        the apex at 0.78-0.98."""
         cfg = self.config
         tracker = self._corridor
 
+        def apex_q(s) -> float:
+            return (tracker.apex_ratio(s, rh, cfg.corridor_focal_px, cfg.width_slope) if cfg.corridor_turn_apex
+                    else tracker.depth_ratio(s.row, rh))
+
         def urgency(s) -> float:
-            q = (tracker.apex_ratio(s, rh, cfg.corridor_focal_px, cfg.width_slope) if cfg.corridor_turn_apex
-                 else tracker.depth_ratio(s.row, rh))
-            k = np.clip((q - cfg.corridor_turn_far) / max(cfg.corridor_turn_near - cfg.corridor_turn_far, 1e-6),
-                        0.0, 1.0)
+            k = np.clip((apex_q(s) - cfg.corridor_turn_far)
+                        / max(cfg.corridor_turn_near - cfg.corridor_turn_far, 1e-6), 0.0, 1.0)
             return cfg.corridor_turn_min + (1.0 - cfg.corridor_turn_min) * float(k)
 
+        # Before the outer sweeps are dropped below: how near each turn's OUTER border puts the apex.
+        outer_q = {d: max((tracker.apex_ratio(s, rh, cfg.corridor_focal_px, cfg.width_slope)
+                           for s in sweeps if s.direction == d and not tracker.is_inner(s)), default=0.0)
+                   for d in (1, -1)}
         if cfg.corridor_turn_apex:
             # Rated by the apex: where the inner border's own turn is seen, the outer border of the
             # same corner says nothing more (and its far row places the apex less exactly).
@@ -735,15 +788,59 @@ class CVLaneDetector(LaneDetector):
             sweeps = [s for s in sweeps if tracker.is_inner(s) or s.direction not in inner_dirs]
         evidence = [(s.direction, (0.85 if s.faint else 1.0) * urgency(s)) for s in sweeps]
         if not evidence:
-            return 0.0
-        right = 1.0 - float(np.prod([1.0 - u for d, u in evidence if d > 0] or [1.0]))
-        left = 1.0 - float(np.prod([1.0 - u for d, u in evidence if d < 0] or [1.0]))
+            return 0.0, 0
+        side = {1: 1.0 - float(np.prod([1.0 - u for d, u in evidence if d > 0] or [1.0])),
+                -1: 1.0 - float(np.prod([1.0 - u for d, u in evidence if d < 0] or [1.0]))}
+        hairpin = 0
+        holding = self._uturn_dir if self._uturn_left > 0 else 0
         if cfg.corridor_wall_q > 0.0 and trace is not None:
-            if right > cfg.corridor_wall_cap and tracker.inner_wall(trace, 1, rh, cfg.corridor_wall_q):
-                right = cfg.corridor_wall_cap
-            if left > cfg.corridor_wall_cap and tracker.inner_wall(trace, -1, rh, cfg.corridor_wall_q):
-                left = cfg.corridor_wall_cap
-        return right - left
+            for d in (1, -1):
+                if side[d] > cfg.corridor_wall_cap and tracker.inner_wall(trace, d, rh, cfg.corridor_wall_q):
+                    # Never the other way while a hairpin is being held: seen sideways from inside the
+                    # U, the lane coming back looks like a turn the other way (closed-loop model).
+                    if (0.0 < cfg.corridor_wall_outer_q <= outer_q[d] and holding != -d
+                            and lookahead * d >= cfg.corridor_wall_lead
+                            and self._inner_end_q(trace, d, rh) >= cfg.corridor_wall_tip_q):
+                        hairpin = d  # the inner border is a hairpin's island: no wall to wait for
+                    else:
+                        side[d] = cfg.corridor_wall_cap
+        return side[1] - side[-1], hairpin
+
+    def _inner_end_q(self, trace: Trace, direction: int, rh: int) -> float:
+        """Depth ratio of the farthest traced row of the border on the inside of a ``direction`` turn
+        (a hairpin's island: where its tip is), 0 if not traced."""
+        side = "right" if direction > 0 else "left"
+        rows = [t.row for t in trace.rows if getattr(t, side) is not None]
+        return self._corridor.depth_ratio(min(rows), rh) if rows else 0.0
+
+    def _hairpin_hold(self, turn: float, hairpin: int, offset: float, lookahead: float) -> float:
+        """The filtered turn signal, held at its peak through a committed hairpin (see
+        ``corridor_uturn_frames``). Live run 9: the hairpin's borders swept on the first ~10 frames
+        only; then the turn signal decayed and the offset / lookahead terms alone (the car on the
+        dashes, lookahead +0.35..+0.6) steered at 48-70 % for 0.36 s, half-way round the U."""
+        cfg = self.config
+        if cfg.corridor_uturn_frames <= 0:
+            return turn
+        if hairpin and turn * hairpin >= cfg.corridor_uturn_arm:
+            if hairpin != self._uturn_dir or self._uturn_left <= 0:
+                self._uturn_level = self._uturn_lead = 0.0
+            self._uturn_dir, self._uturn_left = hairpin, cfg.corridor_uturn_frames
+            self._uturn_level = max(self._uturn_level, abs(turn))
+            self._uturn_lead = max(self._uturn_lead, lookahead * hairpin)
+            return turn
+        if self._uturn_left <= 0:
+            return turn
+        self._uturn_left -= 1
+        d = self._uturn_dir
+        # Not "the lane ahead looks straight": at the tip, with the car on the inside, it does so for
+        # a frame or two mid-U (closed-loop model) - and letting go there is this run's failure.
+        self._uturn_lead = max(self._uturn_lead, lookahead * d)
+        settled = 0.0 < cfg.corridor_uturn_settle < self._uturn_lead - lookahead * d
+        if (lookahead * d < -cfg.corridor_uturn_exit or offset * d < -cfg.corridor_uturn_inside
+                or turn * d <= -cfg.corridor_uturn_arm or settled):
+            self._uturn_left = 0  # turned past the lane (it lies the other way) or through, cut inside, or turning back
+            return turn
+        return d * max(turn * d, self._uturn_level)
 
     def _rail_points(self, trace: Trace, sweeps) -> Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]:
         """Left / right border polylines (process px, near the car first): seen crossings,
@@ -781,6 +878,7 @@ class CVLaneDetector(LaneDetector):
         result (``corridor_coast_frames``); off the sheet (``hard``) the lane is lost at once."""
         cfg = self.config
         self._corridor_age += 1
+        self._uturn_left = max(self._uturn_left - 1, 0)  # a missed frame still counts (no time base here)
         last = self._corridor_last
         if (not hard and last is not None and self._corridor_age <= cfg.corridor_coast_frames
                 and self._corridor_coasted < cfg.corridor_coast_frames and last.confidence >= 0.5):
@@ -791,6 +889,7 @@ class CVLaneDetector(LaneDetector):
                 f.reset()
             for r in self._rails:
                 r.reset()
+            self._uturn_left = 0
             # Forget the half-widths learned on the last lane too: a hand-drawn track is wider in
             # some parts than others, and a fresh start traced against another part's widths may
             # never match, so the lane would stay lost for good (nothing is learned while lost).

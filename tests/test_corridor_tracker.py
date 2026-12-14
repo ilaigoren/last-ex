@@ -17,8 +17,8 @@ import main
 from src.control.pid_controller import PIDConfig, PIDController, live_pid_config
 from src.io.overlay_renderer import OverlayRenderer
 from src.models.data_models import ControlCommand, DetectionResult
-from src.vision.corridor_tracker import (DASH, SOLID, CorridorGeometry, CorridorTracker, SignalFilter, Trace,
-                                         TraceRow, extract_thin_lines)
+from src.vision.corridor_tracker import (DASH, SOLID, CorridorGeometry, CorridorTracker, SignalFilter, Sweep,
+                                         Trace, TraceRow, extract_thin_lines)
 from src.vision.cv_lane_detector import CVLaneDetector, LaneDetectorConfig
 
 W, H = 640, 360
@@ -642,3 +642,144 @@ def test_turn_hold_keeps_a_flickering_corner_committed(direction):
 
 def test_turn_hold_is_off_by_default():
     assert PIDConfig().turn_hold_s == 0.0 and live_pid_config().turn_hold_s == 0.0
+
+
+# ------------------------------------------------------------------ hairpin (live run 9)
+# Live run 9 (Dec 2026, top-down video_1): straights and both 90-degree corners clean, but the
+# inner-wall guard held the 180-degree right hairpin at 0.35 on every frame - its rounded island tip
+# stalled at depth ratio 0.47-0.58 while the outer border already put the apex at 0.78-0.98 - so the
+# turn never committed and the wheel fell to 48-55 % half-way round: the car drove off the sheet.
+def _hairpin_frame(direction, tip_row=35, outer_row=None):
+    """Detector + (sweeps, trace) at process resolution: the island (border on the inside of a
+    ``direction`` turn) traced from the car up to ``tip_row``, the outer border running across the
+    lane in front at ``outer_row`` (default: where it places the apex at depth ratio ~0.8)."""
+    det = live_detector()
+    det._corridor = tracker = CorridorTracker(CorridorGeometry.prior(2.4, HOR_ROW))
+    inner = "right" if direction > 0 else "left"
+    rows = []
+    for r in range(RH - 1, 8, -2):
+        island = CX + direction * _half(r) if r >= tip_row else None
+        outer = CX - direction * _half(r)
+        rows.append(TraceRow(row=float(r), center=CX, dash=CX, dash_kind=DASH,
+                             left=island if inner == "left" else outer,
+                             right=island if inner == "right" else outer))
+    cfg = det.config
+
+    def outer_sweep(row):
+        return Sweep(direction=direction, row=float(row), extent=60.0, side="left" if direction > 0 else "right",
+                     points=np.array([[CX, float(row)]]))
+
+    if outer_row is None:
+        outer_row = next(r for r in range(0, RH) if 0.78 <= tracker.apex_ratio(
+            outer_sweep(r), RH, cfg.corridor_focal_px, cfg.width_slope))
+    return det, [outer_sweep(outer_row)], Trace(rows)
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_hairpin_island_does_not_hold_the_u_turn_back(direction):
+    """The island runs on beside the car (a wall to the 90-degree rule), but its tip is near, the
+    outer border puts the apex at hand and the lane ahead already bends that way: a hairpin - the
+    turn is not capped, so it commits."""
+    d = direction
+    det, sweeps, trace = _hairpin_frame(d)
+    assert det._corridor.inner_wall(trace, d, RH, det.config.corridor_wall_q)
+    turn, hairpin = det._turn_signal(sweeps, RH, trace, lookahead=d * 0.4)
+    assert hairpin == d
+    assert d * turn >= live_pid_config().turn_commit
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_hairpin_needs_all_three_signs_else_the_wall_guard_holds(direction):
+    """Before a 90-degree corner (closed-loop model) the outer border can also read near while the
+    inner one still runs on: the guard lets go only with the island's tip near AND the lane ahead
+    already bending (the dashes curve round the tip) - each missing sign keeps the cap."""
+    d = direction
+    cap = LaneDetectorConfig().corridor_wall_cap
+    det, sweeps, trace = _hairpin_frame(d, tip_row=21)           # tip still far (depth ratio 0.34)
+    assert det._turn_signal(sweeps, RH, trace, lookahead=d * 0.4) == (pytest.approx(d * cap), 0)
+    det, sweeps, trace = _hairpin_frame(d)
+    assert det._turn_signal(sweeps, RH, trace, lookahead=d * 0.15) == (pytest.approx(d * cap), 0)  # dashes straight
+    det, sweeps, trace = _hairpin_frame(d, outer_row=12)         # outer border far: apex not at hand
+    turn, hairpin = det._turn_signal(sweeps, RH, trace, lookahead=d * 0.4)
+    assert hairpin == 0 and d * turn <= cap + 1e-9
+    det, sweeps, trace = _hairpin_frame(d)
+    det._uturn_dir, det._uturn_left = -d, 5                      # holding a hairpin the other way
+    assert det._turn_signal(sweeps, RH, trace, lookahead=d * 0.4) == (pytest.approx(d * cap), 0)
+
+
+def _hold(det, steps):
+    """steps: (turn, hairpin, offset, lookahead) per frame -> held signal per frame."""
+    return [det._hairpin_hold(t, h, o, la) for t, h, o, la in steps]
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_committed_hairpin_is_held_at_its_peak_through_the_u(direction):
+    """Run 9: the hairpin's borders swept only on its first frames, then the signal decayed and the
+    wheel fell to straight half-way round. Held, it stays at its peak for ``corridor_uturn_frames``
+    after the last sighting, while the lane ahead keeps leaning into the turn."""
+    d = direction
+    det = live_detector()
+    n = det.config.corridor_uturn_frames
+    out = _hold(det, [(d * 0.6, d, 0.0, d * 0.4), (d * 0.85, d, 0.0, d * 0.5)]
+                + [(d * 0.2, 0, 0.1 * d, d * 0.6)] * (n + 2))
+    assert out[:2] == [d * 0.6, d * 0.85]
+    assert all(v == pytest.approx(d * 0.85) for v in out[2:2 + n]), out
+    assert out[2 + n] == pytest.approx(d * 0.2)  # the frame budget is spent
+    # a turn signal below the commit does not arm it
+    det = live_detector()
+    assert _hold(det, [(d * 0.3, d, 0.0, d * 0.4), (d * 0.1, 0, 0.0, d * 0.4)]) == [d * 0.3, d * 0.1]
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+@pytest.mark.parametrize("exit_step, why", [
+    ((0.1, 0, 0.0, -0.2), "turned past the lane: it lies the other way"),
+    ((0.1, 0, -0.4, 0.3), "cut inside"),
+    ((-0.45, 0, 0.0, 0.3), "the other way commits"),
+    ((0.1, 0, 0.0, 0.45), "the lane ahead swung back from its peak (a 90-degree corner): done"),
+])
+def test_hairpin_hold_lets_go(direction, exit_step, why):
+    d = direction
+    det = live_detector()
+    t, h, o, la = exit_step
+    out = _hold(det, [(d * 0.9, d, 0.0, d * 0.9), (d * 0.2, 0, 0.0, d * 0.7), (d * t, h, d * o, d * la),
+                      (d * 0.2, 0, 0.0, d * 0.7)])
+    assert out[1] == pytest.approx(d * 0.9)
+    assert out[2] == pytest.approx(d * t), why
+    assert out[3] == pytest.approx(d * 0.2), why  # and stays released
+
+
+def test_lookahead_dipping_mid_u_does_not_end_the_hold():
+    """At the island's tip, with the car on the inside, the lane ahead can look almost straight for
+    a frame (closed-loop model; live run 9 dipped 0.61 -> 0.33): less than the settle drop."""
+    det = live_detector()
+    out = _hold(det, [(0.9, 1, 0.0, 0.61), (0.2, 0, 0.1, 0.33), (0.2, 0, 0.1, 0.38), (0.2, 0, 0.1, 0.66)])
+    assert all(v == pytest.approx(0.9) for v in out), out
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_no_hairpin_on_straights_90_degree_corners_or_square_hairpins_on_approach(direction):
+    """Regression: the hairpin rule never fires on a straight (car off-center / angled) nor on the
+    approach to a 90-degree corner or a square U, so the 90-degree corners keep the guard's timing."""
+    d = direction
+    scenes = [lambda zc, cx=cx: corner(d, zc, cam_x=cx) for cx in (-0.4, 0.0, 0.4)] + [lambda zc: hairpin(d, zc)]
+    for scene in scenes:
+        det = live_detector()
+        for zc in np.arange(7.0, 2.4, -0.25):
+            r = det.detect(scene(zc))
+            assert not (r.found and (det.corridor_debug["hairpin"] or det.corridor_debug["hairpin_hold"])), zc
+    for yaw in (-0.1, 0.0, 0.1):
+        det = live_detector()
+        for k in range(10):
+            r = det.detect(straight(cam_x=0.3 * d, yaw=yaw, seed=k))
+            assert r.found and not det.corridor_debug["hairpin"] and not det.corridor_debug["hairpin_hold"]
+
+
+def test_hairpin_rule_is_off_by_default_and_on_for_the_live_car():
+    base = LaneDetectorConfig()
+    assert (base.corridor_wall_outer_q, base.corridor_uturn_frames) == (0.0, 0)
+    assert (base.corridor_wall_tip_q, base.corridor_wall_lead, base.corridor_uturn_settle) == (0.0, 0.0, 0.0)
+    det = live_detector()
+    assert det.config.corridor_wall_outer_q > 0.0 and det.config.corridor_uturn_frames > 0
+    # off: a committed turn is never held
+    plain = CVLaneDetector(LaneDetectorConfig(track_theme="light"))
+    assert _hold(plain, [(0.9, 1, 0.0, 0.6), (0.2, 0, 0.0, 0.6)]) == [0.9, 0.2]
