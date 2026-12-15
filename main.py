@@ -145,11 +145,30 @@ LIVE_CAMERA = {"horizon": 0.555, "roi_top": 0.60, "width_slope": 2.4, "learn_wid
 # hold 6-7 frames longer (~26-31 degrees at the measured full-lock yaw rate); lap 1 changes only by 1-2
 # frames at exits where the top-down showed the car short of the next leg, and no lock arms anywhere
 # it did not before.
-# Light, dark and auto keep live_pid_config() as it is.
+#
+# Thirteenth run (Dec 2026, pink, two archived runs with --pid hold.json, top-down clips synced by
+# hand): all four exits were at the two 180-degree RIGHT hairpins. The car's full-lock circle is wider
+# than these hairpins, so the exit side is set by where it comes in: in run 2 the hairpins entered at
+# near offset -0.09..+0.37 (toward the outside) were made, those at -0.18 / -0.24 (inside) ran over the
+# outer border (into the empty bay by the sign, or off the sheet); run 1 came in at -0.35, and at +0.12
+# still yawed from over-rotating out of the left corner before it. Two controller faults caused that:
+#  * over-rotation after the corner before it: when the lock let go, the turn hold re-armed from the
+#    detector's lingering signal (its hairpin hold kept it at 0.41 for 9 frames) and kept full lock
+#    3 more frames, then the wheel unwound at 600 %/s - ~0.2 s of extra full lock, and the car ended on
+#    the inner border of the next straight (offset -1.0). ``corner_lock_clean_exit`` ends the hold
+#    with the lock and unwinds at the commit rate. Replayed on the two runs' live detections, frames at
+#    >= 80 % lock after a release that ends the corner: 9 -> 0 and 11 -> 0 (a lock that lets go for a
+#    frame mid-corner while the turn signal still commits is unchanged: 17 and 12 frames);
+#  * a turn signal against the lane: a false hard LEFT (-0.66, lane ahead +0.43 to the right) committed
+#    full left at the right hairpin's entry, and twice a left signal held the wheel at 3-18 % with the
+#    lane 0.7-1.0 to the right. ``turn_veto_*`` drops such a signal (14 of 185 commit frames, none in a
+#    corner the car was positioned for).
 PINK_LIVE_PID = {"corner_lock_on": 0.45, "corner_lock_off": 0.4, "corner_lock_frames": 2,
                  "corner_lock_cue": 0.15, "corner_lock_memory_s": 0.6, "corner_lock_bend": 0.3,
-                 "corner_lock_inside": 0.33,
+                 "corner_lock_inside": 0.33, "corner_lock_clean_exit": True,
+                 "turn_veto_side": 0.35, "turn_veto_bend": 0.3,
                  "integral_zone": 0.25, "integral_bleed_s": 0.5, "derivative_limit": 30.0}
+# Light, dark and auto keep live_pid_config() as it is.
 
 
 def live_pid_base(theme: str | None) -> PIDConfig:

@@ -126,6 +126,23 @@ class PIDConfig:
     # horizon) of it - which hides the heading it still has to make. Only the inside counts: the lock
     # is never released sooner than without it, and arming is unchanged.
     corner_lock_inside: float = 0.0
+    # Clean lock exit (False = off): when the corner lock lets go, the turn it held is over. The turn
+    # hold ends with it and cannot re-arm for that turn until its signal has fallen below turn_commit
+    # (it often lingers a few frames: the detector's own hairpin hold) - a signal still >= turn_commit
+    # commits on its own frame only - and the wheel unwinds from lock at turn_commit_rate (as fast as
+    # it went in) instead of max_wheel_rate. A lock that lets go for a frame mid-corner and re-arms
+    # is not affected beyond that: raw commits keep acting.
+    # Without it a released lock kept ~0.2 s of full lock (turn hold + 600 %/s unwind): the car
+    # over-rotated out of 90-degree corners onto the inner border of the next straight.
+    corner_lock_clean_exit: bool = False
+    # Turn-signal plausibility (0 = off): no feed-forward, commit or hold toward a turn while the lane
+    # itself lies the OTHER way - its near or far point at least turn_veto_side off-center on the other
+    # side, or the lane ahead bending the other way ((lookahead - offset) * dir <= -turn_veto_bend) with
+    # its far point on that side (by at least a third of turn_veto_bend). A false corner then cannot
+    # override the offset terms at full lock; the corner lock (armed by the lane itself) is unaffected.
+    # The slow-down still sees the signal.
+    turn_veto_side: float = 0.0
+    turn_veto_bend: float = 0.0
     # Integral anti-windup (0 = off): integrate only while |error| <= integral_zone (a straight, the
     # car near the line) and not in a corner lock; outside it the integral decays toward zero with the
     # time constant integral_bleed_s (0 = it is just held).
@@ -164,6 +181,8 @@ class PIDController(Controller):
         self._lead_dir = 0
         self._lead_frames = 0
         self._cue_age = {1: float("inf"), -1: float("inf")}  # seconds since a corner was seen each way
+        self._spent_dir = 0     # clean lock exit: the turn just released (+1 right), until its signal falls
+        self._unwind_dir = 0    # ... and the side the wheel is unwinding from
 
     def compute_controls(self, detection: DetectionResult, dt: float) -> ControlCommand:
         cfg = self.config
@@ -221,7 +240,9 @@ class PIDController(Controller):
         if cfg.progressive_gain > 0.0:
             p_term *= 1.0 + cfg.progressive_gain * abs(error)
         target = p_term + cfg.ki * self._integral + d_term
-        curvature = self._held_curvature(detection, dt)
+        if self._spent_dir and detection.curvature * self._spent_dir < cfg.turn_commit:
+            self._spent_dir = 0  # the released turn's signal has fallen: the next corner may commit
+        curvature = self._steer_curvature(self._held_curvature(detection, dt), detection)
         committed = (cfg.curve_gain > 0.0 and cfg.turn_commit > 0.0
                      and abs(curvature) >= cfg.turn_commit)
         if cfg.curve_gain > 0.0 and abs(curvature) >= cfg.curve_feed_from:
@@ -237,7 +258,9 @@ class PIDController(Controller):
         if lock:
             target = lock * WHEEL_LIMIT  # in a corner: full lock, no partial-lock arc that runs wide
         target = clamp(target, -WHEEL_LIMIT, WHEEL_LIMIT)
-        fast = (committed or lock) and cfg.turn_commit_rate > 0.0
+        if self._unwind_dir and (lock or self._wheel * self._unwind_dir <= target * self._unwind_dir):
+            self._unwind_dir = 0  # back at the target (or locked again): normal rate
+        fast = (committed or lock or self._unwind_dir) and cfg.turn_commit_rate > 0.0
         rate = cfg.turn_commit_rate if fast else cfg.max_wheel_rate
         max_step = rate * dt
         self._wheel = clamp(target, self._wheel - max_step, self._wheel + max_step)
@@ -249,7 +272,7 @@ class PIDController(Controller):
             # The lane ahead bends (far point off-center, or pointing away from the near one):
             # slow down now, not once the car already steers hard.
             curve = max(abs(detection.lookahead_offset), abs(detection.lookahead_offset - detection.offset),
-                        abs(curvature))
+                        abs(curvature), abs(detection.curvature))
             if cfg.glitch_filter:
                 self._curves.append(curve)
                 if len(self._curves) == 3:
@@ -290,6 +313,8 @@ class PIDController(Controller):
             return curvature
         direction = 1 if curvature > 0.0 else -1
         if abs(curvature) >= cfg.turn_commit:
+            if cfg.corner_lock_clean_exit and direction == self._spent_dir:
+                return curvature  # the lock just finished this turn: commit this frame, hold no longer
             if direction != self._hold_dir or self._hold_left <= 0.0:
                 self._hold_level = 0.0
             self._hold_dir = direction
@@ -304,6 +329,24 @@ class PIDController(Controller):
             self._hold_left = 0.0  # the lane ahead is straight again (or turns the other way)
             return curvature
         return self._hold_dir * self._hold_level
+
+    def _steer_curvature(self, curvature: float, detection: DetectionResult) -> float:
+        """The turn signal the feed-forward / commit may act on: 0 for a turn that the lane itself
+        contradicts (``turn_veto_side`` / ``turn_veto_bend``). A vetoed turn's hold ends too, so it
+        cannot come back from the hold on the next frame."""
+        cfg = self.config
+        if curvature == 0.0:
+            return curvature
+        d = 1 if curvature > 0.0 else -1
+        off, ahead = detection.offset * d, detection.lookahead_offset * d
+        vetoed = ((cfg.turn_veto_side > 0.0 and min(off, ahead) <= -cfg.turn_veto_side)
+                  or (cfg.turn_veto_bend > 0.0 and ahead <= -cfg.turn_veto_bend / 3.0
+                      and ahead - off <= -cfg.turn_veto_bend))
+        if not vetoed:
+            return curvature
+        if self._hold_dir == d:
+            self._hold_left = 0.0
+        return 0.0
 
     def _corner_lock(self, lookahead: float, curvature: float, dt: float, offset: float = 0.0) -> int:
         """Direction of the corner lock (+1 right, -1 left, 0 none) - see ``corner_lock_on``."""
@@ -324,8 +367,14 @@ class PIDController(Controller):
         ahead = lookahead * d + cfg.corner_lock_inside * max(0.0, -offset * d)  # lane still to turn
         if d and (ahead < cfg.corner_lock_off or (armed and lead == -d)):
             self._lock_dir = 0  # the lane ahead is straight again (or bends the other way)
+            if cfg.corner_lock_clean_exit:
+                self._spent_dir = self._unwind_dir = d
+                if self._hold_dir == d:
+                    self._hold_left = 0.0
         if not self._lock_dir and armed:
             self._lock_dir = lead
+            if lead == self._spent_dir:
+                self._spent_dir = 0  # the lane leans in again: a new lock, so a new commit may follow
         return self._lock_dir
 
     def _track_speed(self, speed: float, dt: float) -> float:
