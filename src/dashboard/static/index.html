@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Run dashboard</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <h1>Run archive</h1>
+    <span id="ffmpeg-state" class="muted small"></span>
+    <div class="spacer"></div>
+    <button id="btn-compare" disabled title="Tick two runs in the list">Compare (0/2)</button>
+    <button id="btn-refresh" title="Reload the run list">Refresh</button>
+  </header>
+
+  <aside class="sidebar">
+    <input id="search" type="search" placeholder="Search id, notes, tags, flags, commit" aria-label="Search runs">
+    <div id="tag-filter" class="chips" aria-label="Filter by tag"></div>
+    <div id="live-banner" class="banner" hidden>
+      <div><strong>Unarchived session</strong> in <code id="live-dir"></code><br><span id="live-when" class="muted small"></span></div>
+      <div class="row"><button id="btn-live-view">View</button><button id="btn-live-import" class="primary">Import into archive</button></div>
+    </div>
+    <div id="run-count" class="muted small"></div>
+    <ul id="run-list" class="run-list"></ul>
+  </aside>
+
+  <main id="main">
+    <div id="empty-state" class="empty">
+      <h2>No run selected</h2>
+      <p class="muted">Pick a run on the left. Live runs started with <code>python main.py live</code> are archived in
+        <code id="runs-dir-label">outputs/runs</code> automatically.</p>
+    </div>
+
+    <section id="run-view" hidden>
+      <div class="run-head">
+        <div class="run-title-wrap">
+          <h2 id="run-title"></h2>
+          <div id="run-sub" class="muted small"></div>
+        </div>
+        <div class="row">
+          <button id="btn-copy" class="primary" title="Paths, flags, commit, KPIs, events, notes and phone offsets as Markdown">Copy analysis summary</button>
+        </div>
+      </div>
+      <div id="run-chips" class="chips"></div>
+      <div id="readonly-banner" class="banner" hidden>
+        <span>This <code>outputs/live</code> session is not archived yet: notes, tags and phone videos need an archived copy.</span>
+        <button id="btn-import-here" class="primary">Import into archive</button>
+      </div>
+      <div id="kpis" class="kpis"></div>
+
+      <div class="players">
+        <div class="player">
+          <div class="player-head">
+            <div class="seg" id="src-toggle" role="group" aria-label="Video">
+              <button data-src="overlay.mp4" class="on">Overlay</button>
+              <button data-src="original.mp4">Original</button>
+            </div>
+            <span id="main-status" class="muted small"></span>
+          </div>
+          <div class="video-box"><video id="v-main" preload="auto" playsinline muted></video>
+            <div class="video-msg" id="main-msg" hidden></div></div>
+        </div>
+        <div class="player" id="phone-panel">
+          <div class="player-head">
+            <select id="phone-select" aria-label="Phone video"></select>
+            <label class="btn" id="phone-upload-label">Upload phone video<input type="file" id="phone-file" accept="video/*,.mov,.mkv,.m4v" hidden></label>
+            <button id="phone-remove" title="Detach and delete this phone video">Remove</button>
+          </div>
+          <div class="video-box"><video id="v-phone" preload="auto" playsinline muted></video>
+            <div class="video-msg" id="phone-msg">No phone video attached. Upload a top-down clip to view it beside the run.</div></div>
+          <div id="upload-progress" class="upload" hidden><progress max="1" value="0"></progress><span class="small muted"></span></div>
+          <div class="sync" id="sync-controls">
+            <div class="sync-row">
+              <label for="offset-num" class="small">Sync offset</label>
+              <input type="range" id="offset-range" min="-30" max="30" step="0.01" aria-label="Phone offset slider">
+              <input type="number" id="offset-num" step="0.01" aria-label="Phone offset seconds"><span class="small muted">s</span>
+              <span id="offset-state" class="small muted"></span>
+            </div>
+            <div class="sync-row">
+              <button data-nudge="-1">−1 s</button><button data-nudge="-0.1">−0.1 s</button><button data-nudge="-frame">−1 frame</button>
+              <button data-nudge="frame">+1 frame</button><button data-nudge="0.1">+0.1 s</button><button data-nudge="1">+1 s</button>
+              <span class="spacer"></span>
+              <button id="sync-free" title="Unlock the phone video and scrub it on its own to the same moment as the run video">Scrub phone alone</button>
+              <button id="sync-here" class="primary" hidden title="offset = phone time − run time, then lock again">Set offset here</button>
+            </div>
+            <div class="small muted">phone time = run video time + offset</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="transport">
+        <button id="btn-play" class="primary" title="Space">Play</button>
+        <button id="btn-prev-ev" title="Previous event ([)">⏮ Event</button>
+        <button id="btn-back" title="Previous frame (←, Shift = 10)">◀ Frame</button>
+        <button id="btn-fwd" title="Next frame (→, Shift = 10)">Frame ▶</button>
+        <button id="btn-next-ev" title="Next event (])">Event ⏭</button>
+        <div class="seg" id="speed-seg" role="group" aria-label="Playback speed">
+          <button data-speed="0.25">0.25×</button><button data-speed="0.5">0.5×</button><button data-speed="1" class="on">1×</button>
+        </div>
+        <span id="clock" class="clock"></span>
+        <span class="spacer"></span>
+        <span class="small muted">Chart window</span>
+        <div class="seg" id="window-seg" role="group" aria-label="Chart window">
+          <button data-window="0" class="on">All</button><button data-window="60">60 s</button><button data-window="20">20 s</button><button data-window="8">8 s</button>
+        </div>
+      </div>
+
+      <div class="charts-card">
+        <div class="legend" id="band-legend"></div>
+        <div id="charts"></div>
+        <div id="tooltip" class="tooltip" hidden></div>
+      </div>
+
+      <div class="lower">
+        <div class="card">
+          <h3>Events</h3>
+          <div id="event-filter" class="chips"></div>
+          <div class="table-scroll"><table id="events-table"><thead><tr><th>Event</th><th>Frames</th><th>Video time</th><th>Length</th></tr></thead><tbody></tbody></table></div>
+        </div>
+        <div class="card">
+          <h3>At the playhead</h3>
+          <table id="readout" class="kv"></table>
+        </div>
+        <div class="card">
+          <h3>Notes &amp; tags</h3>
+          <label class="small muted" for="tags-input">Tags (comma separated)</label>
+          <input id="tags-input" type="text" placeholder="e.g. lap-3, hairpin, good">
+          <label class="small muted" for="notes">Notes</label>
+          <textarea id="notes" rows="7" placeholder="What happened, what to try next…"></textarea>
+          <div class="row"><button id="btn-save" class="primary">Save notes &amp; tags</button><span id="notes-state" class="small muted"></span></div>
+        </div>
+        <div class="card">
+          <h3>Run details</h3>
+          <dl id="details" class="details"></dl>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog id="compare-dialog">
+  <div class="dialog-head"><h2>Compare runs</h2><button id="compare-close" aria-label="Close">Close</button></div>
+  <div class="table-scroll"><table id="compare-table" class="compare"></table></div>
+  <p class="small muted">Δ = B − A. “better / worse” only for KPIs with a clear direction.</p>
+</dialog>
+<div id="toast" class="toast" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

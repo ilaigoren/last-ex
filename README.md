@@ -47,6 +47,7 @@ Every run writes `original.mp4`, `overlay.mp4` and `log.csv` (`time,frame,wheel,
 | `tune` | `python main.py tune --trials 20` | Random search over the PID gains in the simulator, checked on held-out tracks. Saves `outputs/tuned_pid.json` (use with `--pid`). |
 | `calibrate` | `python main.py calibrate --input videos/white_track.mp4` | HSV + ROI sliders beside the road mask. **S** saves `outputs/calibrated_vision.json` with its `track_theme` (use with `--vision-config`). Without `--input` it uses the live stream. |
 | `live` | `python main.py live --track-theme light` (first: `live --test-hardware`) | Drives the **real car** over WiFi: see [Live classroom demo](#-live-classroom-demo). `--gui` adds the [cockpit](#-cockpit---gui). |
+| `dashboard` | `python main.py dashboard --port 8000` | Local web page (http://localhost:8000) over the [run archive](#-run-archive--dashboard): synced videos + telemetry, phone clips, notes, run comparison. |
 
 **Tracks** (`simulate`, `benchmark --tracks`): `oval`, `stadium`, `bean`, `playmat`, `random:<seed>`, or a `track.json`. `playmat` copies the real mat. It has an outer loop, a right/left chicane, an inner S of a 180° **left** and a 180° **right** hairpin (22 cm radius), and red/white kerbs. It is the only preset with sharp right turns.
 
@@ -98,12 +99,38 @@ Every run writes `original.mp4`, `overlay.mp4` and `log.csv` (`time,frame,wheel,
 
 **Emergency stop:** press **Q** in the video window, or **Ctrl+C** (also with `--headless`). In the cockpit: **Space** or the red **E-STOP** button (stays connected; Q / Esc quits).
 - **On exit:** the car always gets stop + center (10 packets over 0.5 s), even after an error or a failed start-up.
-- **Recording:** Ctrl+C does not reach the video encoder, so the recording up to that moment stays intact (`outputs/live/`, or `--no-record`).
+- **Recording:** Ctrl+C does not reach the video encoder, so the recording up to that moment stays intact (`outputs/runs/<run_id>/`, copied to `outputs/live/`; or `--no-record`).
 - **Dead-man switch:** with no new command for 0.5 s (frozen stream, stuck loop), the heartbeat sends stop + center. After 5 s without a frame the run ends.
 
 The UDP protocol is the course starter code's ([actuators.py](src/actuators/actuators.py)):
 - A 16-byte packet: steering in byte 9, throttle in byte 10, XOR checksum in byte 14.
 - A 20 Hz heartbeat. Wheel 0 / 50 / 100 % maps to steering byte 0x40 / 0x80 / 0xC0 (`--steer-left-byte` / `--steer-center-byte` / `--steer-right-byte`). Stop + center uses the trimmed center.
+
+## 📂 Run archive & dashboard
+
+Every recorded `live` run gets its own folder, e.g. `outputs/runs/2026-12-15_14-30-00_pink_0x95/`, holding `original.mp4`, `overlay.mp4`, `log.csv`, `diagnostics.csv` and `run_meta.json`. When the run ends the files are also copied to `outputs/live/`, so existing workflows keep working. `--out DIR` records into `DIR` as before (no archive folder). `--no-archive` records into `outputs/live/` only. `outputs/runs/` is git-ignored.
+
+`run_meta.json` holds:
+- the exact command and flags;
+- the resolved theme and PID config;
+- the git commit and whether the tree was dirty;
+- summary KPIs: lane found %, lost-lane and stop events, full-lock %, vision median and p95 ms;
+- your `notes`, `tags` and attached phone videos with their sync `offset_s` (phone time = run video time + offset).
+
+It is written before the first frame and completed after the car has stopped. Nothing is added to the control loop.
+
+```bash
+python main.py dashboard --port 8000      # then open http://localhost:8000 (add --open to launch the browser)
+```
+
+The dashboard is standard-library Python with vanilla JS. It works offline and serves on 127.0.0.1 only.
+- **Run list:** search, tag filter, KPIs, and a side-by-side comparison of two runs.
+- **Playback:** overlay ↔ original (same frame), 0.25×/0.5×/1×, and frame stepping (← / →, Shift = 10, Space = play, [ / ] = previous/next event).
+- **Charts:** wheel, offsets, curvature, speed and vision ms. Shaded spans mark lost lane, stop, full lock and MANUAL. Click a chart to seek.
+- **Phone clips:** upload a top-down clip and play it side by side with an offset slider. Or use *Scrub phone alone → Set offset here* to sync on a shared moment.
+- **Copy analysis summary:** puts a Markdown summary on the clipboard for a debugging session.
+
+Videos that browsers cannot play (OpenCV `mp4v`, HEVC phone clips, `.mov`/`.mkv`) are transcoded once to `<run>/.cache/` with the bundled ffmpeg. An `outputs/live/` session that is not in the archive appears at the top of the list, with an **Import** button.
 
 ## 🎮 Cockpit (`--gui`)
 
@@ -229,7 +256,7 @@ Every box is an abstract interface in [`src/interfaces/`](src/interfaces/), inje
 ### Project layout
 
 ```
-main.py                            CLI: simulate | video-overlay | benchmark | tune | calibrate | live
+main.py                            CLI: simulate | video-overlay | benchmark | tune | calibrate | live | dashboard
 requirements.txt                   opencv-python, numpy, imageio-ffmpeg, pytest
 src/
 ├── interfaces/                    VideoSource, LaneDetector, Controller, CarActuator (ABCs)
@@ -242,7 +269,9 @@ src/
 ├── actuators/actuators.py         Mock / Sim / RC (UDP) actuators
 ├── simulation/                    tracks + FPV simulator
 ├── engine/                        autonomous loop, benchmark and tuning
-└── ui/                            --gui cockpit: state (cockpit.py, headless) + tkinter window
+├── ui/                            --gui cockpit: state (cockpit.py, headless) + tkinter window
+├── runs/                          run archive: run_meta.json, KPIs / events, Markdown summary
+└── dashboard/                     local web dashboard (http.server + static HTML/CSS/JS, ffmpeg cache)
 tests/                             334 unit + integration tests (pytest)
 docs/                              SRS, simulator review, testing, results
 videos/                            real FPV course videos

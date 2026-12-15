@@ -9,3 +9,6 @@ venv/
 *.mp4
 *.avi
 all_code.txt
+
+# Run archive of live sessions (python main.py live / dashboard): recordings, phone clips, notes
+outputs/runs/

@@ -9,6 +9,7 @@
     python main.py live --track-theme light --gui       # the real car, from the cockpit window
     python main.py live --track-theme pink --gui        # ...on the pink sheet with white lines
     python main.py calibrate --input videos/2026110811243200.mp4   # race-day colour tuning
+    python main.py dashboard --port 8000                # browse / compare archived live runs (outputs/runs)
 
 Run ``python main.py <mode> --help`` for all options of a mode.
 """
@@ -34,6 +35,7 @@ from src.io.overlay_renderer import OverlayRenderer
 from src.io.video_sources import (DEFAULT_RTSP_URL, RTSP_BACKENDS, RTSP_TRANSPORTS, FileVideoSource,
                                   LiveStreamVideoSource, open_live_source,
                                   RealTimeVideoSource, SimVideoSource)
+from src.runs.archive import LIVE_DIR, RUNS_DIR, LiveRunRecorder, make_run_id, now
 from src.vision.calibrator import VisionCalibrator
 from src.vision.cv_lane_detector import THEMES, CVLaneDetector, LaneDetectorConfig
 
@@ -362,11 +364,22 @@ def cmd_live(args: argparse.Namespace) -> None:
         run_hardware_test(RCActuator(rc))  # no video needed; always ends with stop + center
         return
     detector = CVLaneDetector(load_vision(args, base=LaneDetectorConfig(**LIVE_CAMERA)))
-    controller = PIDController(load_pid(args.pid, base=live_pid_base(detector.config.track_theme)))
+    pid_config = load_pid(args.pid, base=live_pid_base(detector.config.track_theme))
+    controller = PIDController(pid_config)
     url = args.url or f"rtsp://{args.ip}/live/ch00_1"
     source = open_live_source(url, transport=args.rtsp_transport, backend=args.rtsp_backend)
-    out_dir = args.out or str(Path("outputs") / "live")
-    actuator = logger = diagnostics = cockpit = None
+    # Without --out every recorded run gets its own folder under --runs-dir (copied to outputs/live
+    # when it ends); with --out (or --no-archive: outputs/live) it records there as before.
+    archive = not (args.out or args.no_record or args.no_archive)
+    started = now()
+    if archive:
+        run_id = make_run_id(started, detector.config.track_theme, rc.max_throttle, Path(args.runs_dir))
+        out_dir = str(Path(args.runs_dir) / run_id)
+    else:
+        out_dir = args.out or str(LIVE_DIR)
+        run_id = Path(out_dir).name
+    actuator = logger = diagnostics = cockpit = recorder = None
+    outcome = "error"
     try:
         actuator = RCActuator(rc)  # starts the heartbeat (stop + center until the first command)
         if args.gui:
@@ -376,6 +389,11 @@ def cmd_live(args: argparse.Namespace) -> None:
             logger = DataLogger(out_dir, fps=source.get_fps(), video_scale=args.video_scale)
             diagnostics = LiveDiagnostics(Path(out_dir) / "diagnostics.csv", source, actuator,
                                           mode=(lambda: cockpit.badge) if cockpit else (lambda: "AUTO"))
+            # run_meta.json: written now (status "running") and completed after the car stopped.
+            recorder = LiveRunRecorder(Path(out_dir), run_id, args, argv=getattr(args, "argv", None),
+                                       mirror_to=LIVE_DIR if archive else None, started=started)
+            recorder.start(theme=detector.config.track_theme, pid_config=pid_config, video_fps=logger.fps,
+                           vision_config=detector.config)
 
         def hud() -> list[str]:
             steering, throttle = actuator.last_bytes
@@ -403,8 +421,10 @@ def cmd_live(args: argparse.Namespace) -> None:
             else:
                 print("Driving autonomously. Press Q in the video window (or Ctrl+C) to STOP the car.")
                 stats = loop.run(max_frames=args.max_frames)
+            outcome = "finished"
         except KeyboardInterrupt:
             stats = loop.stats  # loop.run() already stopped the car in its finally-block
+            outcome = "interrupted"
     finally:
         # Normally loop.run() did both already (both are safe to repeat); this covers a
         # failure or Ctrl+C before the loop started.
@@ -413,14 +433,29 @@ def cmd_live(args: argparse.Namespace) -> None:
                 actuator.stop()
             source.release()
         finally:
-            if diagnostics is not None:
-                diagnostics.close()
+            try:
+                if diagnostics is not None:
+                    diagnostics.close()
+            finally:
+                if recorder is not None:  # never raises; the car is already stopped
+                    recorder.finish(outcome, theme_summary=detector.theme_summary())
     print_summary(stats, out_dir if logger else None, source.get_fps())
+    if recorder is not None and archive:
+        print(f"run archive      : {out_dir} (copied to {LIVE_DIR}; browse with: python main.py dashboard)")
     st = source.stats()
     print(f"video freshness  : stream {st['stream_fps'] or 0:.1f} fps, {int(st['skipped'] or 0)} frames skipped "
           "(the loop was busy), extra buffer delay "
           + ("n/a" if st["buffer_lag_ms"] is None else f"{st['buffer_lag_ms']:.0f} ms at the end"))
     print(f"track theme      : {detector.theme_summary()}")
+
+
+def cmd_dashboard(args: argparse.Namespace) -> None:
+    from src.dashboard.server import serve  # http.server only when asked for
+    try:
+        serve(host=args.host, port=args.port, runs_dir=Path(args.runs_dir), live_dir=Path(args.live_dir),
+              open_browser=args.open, verbose=args.verbose)
+    except OSError as exc:  # e.g. the port is taken
+        raise ConnectionError(f"cannot listen on {args.host}:{args.port} ({exc}); try another --port") from exc
 
 
 def cmd_calibrate(args: argparse.Namespace) -> None:
@@ -531,8 +566,14 @@ def build_parser() -> argparse.ArgumentParser:
                       help="cockpit window: starts in MANUAL with the car stopped; AUTO / MANUAL (W/A/D) / "
                            "E-STOP, steering wheel, live throttle range (+/-)")
     lv.add_argument("--max-frames", type=int)
-    lv.add_argument("--out")
+    lv.add_argument("--out", help="record into this folder (no archive folder; default: a new folder under "
+                                  "--runs-dir, copied to outputs/live when the run ends)")
     lv.add_argument("--no-record", action="store_true")
+    lv.add_argument("--runs-dir", default=str(RUNS_DIR),
+                    help="run archive: each recorded run gets <runs-dir>/<date>_<time>_<theme>_<max-throttle>/ "
+                         f"with run_meta.json (default {RUNS_DIR})")
+    lv.add_argument("--no-archive", action="store_true",
+                    help=f"record straight into {LIVE_DIR} as before, without an archive folder")
     lv.add_argument("--video-scale", type=float, default=0.5,
                     help="scale of recorded videos (smaller = less CPU while driving)")
     lv.add_argument("--pid", help="JSON with PID settings; keys it lacks keep the live defaults "
@@ -559,6 +600,17 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--pid")
     b.set_defaults(func=cmd_benchmark)
 
+    d = sub.add_parser("dashboard", help="local web dashboard: archived live runs, synced videos and telemetry")
+    d.add_argument("--port", type=int, default=8000)
+    d.add_argument("--host", default="127.0.0.1",
+                   help="address to listen on (default 127.0.0.1 = this computer only)")
+    d.add_argument("--runs-dir", default=str(RUNS_DIR))
+    d.add_argument("--live-dir", default=str(LIVE_DIR),
+                   help="a session here that is not in the archive is shown and can be imported")
+    d.add_argument("--open", action="store_true", help="open the dashboard in the default browser")
+    d.add_argument("--verbose", action="store_true", help="log every HTTP request")
+    d.set_defaults(func=cmd_dashboard)
+
     t = sub.add_parser("tune", help="random-search the controller gains in the simulator")
     t.add_argument("--train", default="oval,bean,random:1")
     t.add_argument("--validate", default="stadium,random:2,random:3")
@@ -577,6 +629,7 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     args = build_parser().parse_args(argv)
+    args.argv = list(sys.argv[1:] if argv is None else argv)  # run_meta.json keeps the exact command
     try:
         args.func(args)
     except (ConnectionError, FileNotFoundError, ValueError) as exc:
