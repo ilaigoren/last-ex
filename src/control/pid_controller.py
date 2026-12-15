@@ -135,6 +135,16 @@ class PIDConfig:
     # Without it a released lock kept ~0.2 s of full lock (turn hold + 600 %/s unwind): the car
     # over-rotated out of 90-degree corners onto the inner border of the next straight.
     corner_lock_clean_exit: bool = False
+    # Minimum lock (0 = off): a fresh, confirmed lock is not released as "straight again" before the
+    # wheel has been at full lock that way for corner_lock_min_s (a commit before the lock counts). At full lock the car yaws ~2 rad/s at any speed (its turning
+    # radius did not change with speed), so no corner is through in about half a second; an earlier
+    # release is the far point dipping for a few frames mid-hairpin (the outer border runs across the
+    # view), and the wheel went back to center until the lock re-armed 4-9 frames later - or never.
+    # Fresh: no lock that way let go within the last 0.5 s (a re-arm at a corner's end is not
+    # held); confirmed: it has held for corner_lock_frames + 1 frames (a lock that drops after a frame
+    # or two was a false one, e.g. armed by a one-frame jump of the trace). An S-bend (the lane ahead
+    # leaning the other way, armed) still releases at once.
+    corner_lock_min_s: float = 0.0
     # Turn-signal plausibility (0 = off): no feed-forward, commit or hold toward a turn while the lane
     # itself lies the OTHER way - its near or far point at least turn_veto_side off-center on the other
     # side, or the lane ahead bending the other way ((lookahead - offset) * dir <= -turn_veto_bend) with
@@ -183,6 +193,11 @@ class PIDController(Controller):
         self._cue_age = {1: float("inf"), -1: float("inf")}  # seconds since a corner was seen each way
         self._spent_dir = 0     # clean lock exit: the turn just released (+1 right), until its signal falls
         self._unwind_dir = 0    # ... and the side the wheel is unwinding from
+        self._lock_fresh = False  # minimum lock: a fresh lock, frames it has lasted, and how long
+        self._lock_frames = 0     # the wheel has been at full lock that way (commit included)
+        self._full_dir = 0
+        self._full_time = 0.0
+        self._release_age = {1: float("inf"), -1: float("inf")}  # seconds since a lock that way let go
 
     def compute_controls(self, detection: DetectionResult, dt: float) -> ControlCommand:
         cfg = self.config
@@ -365,7 +380,16 @@ class PIDController(Controller):
                  and self._cue_age[lead] <= cfg.corner_lock_memory_s)
         d = self._lock_dir
         ahead = lookahead * d + cfg.corner_lock_inside * max(0.0, -offset * d)  # lane still to turn
-        if d and (ahead < cfg.corner_lock_off or (armed and lead == -d)):
+        for k in self._release_age:
+            self._release_age[k] += dt
+        full = (1 if self._wheel > 0.0 else -1) if abs(self._wheel) >= 0.98 * WHEEL_LIMIT else 0
+        self._full_time = self._full_time + dt if full and full == self._full_dir else 0.0
+        self._full_dir = full
+        self._lock_frames += 1
+        guarded = (d and self._lock_fresh and self._lock_frames > max(1, cfg.corner_lock_frames)
+                   and self._full_time < cfg.corner_lock_min_s)
+        if d and ((ahead < cfg.corner_lock_off and not guarded) or (armed and lead == -d)):
+            self._release_age[d] = 0.0
             self._lock_dir = 0  # the lane ahead is straight again (or bends the other way)
             if cfg.corner_lock_clean_exit:
                 self._spent_dir = self._unwind_dir = d
@@ -373,6 +397,8 @@ class PIDController(Controller):
                     self._hold_left = 0.0
         if not self._lock_dir and armed:
             self._lock_dir = lead
+            self._lock_fresh = self._release_age[lead] >= 0.5  # a re-arm at a corner's end is not
+            self._lock_frames = 0
             if lead == self._spent_dir:
                 self._spent_dir = 0  # the lane leans in again: a new lock, so a new commit may follow
         return self._lock_dir

@@ -70,7 +70,7 @@ def test_seen_corner_locks_full_and_holds_through_offset_noise(direction):
 @pytest.mark.parametrize("direction", [1, -1])
 def test_lock_ends_when_the_lane_ahead_straightens(direction):
     d = direction
-    seq = [_seen(0.0, 0.6 * d, 0.3 * d)] * 4 + [_seen(0.0, 0.1 * d)] * 6
+    seq = [_seen(0.0, 0.6 * d, 0.3 * d)] * 4 + [_seen(0.0, 0.1 * d)] * 16  # past corner_lock_min_s
     pid = PIDController(_pink())
     wheels = [pid.compute_controls(x, DT).wheel for x in seq]
     assert wheels[3] * d == 100.0
@@ -174,13 +174,14 @@ def _locks(cfg, detections):
 def test_lock_holds_while_the_car_has_cut_inside_the_turn(direction):
     s = -direction  # the fixture is a LEFT turn; mirrored for a right one
     seq = [_seen(o * s, la * s, c * s) for o, la, c in LEFT_CUT_INSIDE]
-    new = _locks(_pink(), seq)
-    old = _locks(dataclasses.replace(_pink(), corner_lock_inside=0.0), seq)
+    pink = dataclasses.replace(_pink(), corner_lock_min_s=0.0)  # the inside share alone
+    new = _locks(pink, seq)
+    old = _locks(dataclasses.replace(pink, corner_lock_inside=0.0), seq)
     lock = direction
     assert old.index(lock) == new.index(lock)          # arming is unchanged
     assert old[OLD_RELEASE - 1] == lock and old[OLD_RELEASE] == 0
     assert all(x == lock for x in new[new.index(lock):NEW_RELEASE]) and new[NEW_RELEASE] == 0
-    wheels = _wheels(_pink(), seq)
+    wheels = _wheels(pink, seq)
     assert all(w == 100.0 * lock for w in wheels[OLD_RELEASE:NEW_RELEASE])
 
 

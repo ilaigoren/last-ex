@@ -73,7 +73,7 @@ def test_a_released_lock_no_longer_holds_full_lock(flip):
 @pytest.mark.parametrize("flip", [1, -1])
 def test_the_wheel_unwinds_from_lock_at_the_commit_rate(flip):
     rows = [(0.0, 0.6, 0.0)] * 4 + [(0.0, 0.0, 0.0)] * 3  # lock, then the lane is straight ahead
-    cfg = _cfg(**NEW, turn_hold_s=0.0)
+    cfg = _cfg(**NEW, turn_hold_s=0.0, corner_lock_min_s=0.0)  # a 3-frame lock: no minimum here
     new = _wheels(cfg, rows, flip)
     old = _wheels(dataclasses.replace(cfg, corner_lock_clean_exit=False), rows, flip)
     assert new[3] * flip == old[3] * flip == 100.0

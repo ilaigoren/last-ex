@@ -163,9 +163,27 @@ LIVE_CAMERA = {"horizon": 0.555, "roi_top": 0.60, "width_slope": 2.4, "learn_wid
 #    full left at the right hairpin's entry, and twice a left signal held the wheel at 3-18 % with the
 #    lane 0.7-1.0 to the right. ``turn_veto_*`` drops such a signal (14 of 185 commit frames, none in a
 #    corner the car was positioned for).
+#
+# Fourteenth run (Dec 2026, pink, two more archived runs with --pid hold.json, top-down clips): the
+# corner exits are clean now; every exit was at a hairpin. At the finger hairpin (the 180-degree
+# right after the two 90-degree rights) the lock let go 3-11 frames in on all three laps of the
+# 3-lap run: the far point dips as the outer border runs across the view (lookahead 0.78 -> 0.35,
+# 0.42 -> 0.10), and the wheel went back to 35-65 % until the lock re-armed 4-9 frames later - on
+# lap 3 it never did (the trace then ran out at the sheet's edge, the wheel counter-steered to 9 %
+# and the car left the sheet). In the top-down clips the full-lock turning radius did not change
+# with speed (correlation -0.14 / +0.07 / -0.10 over three runs), so a corner at full lock takes
+# about half a second whatever the speed. ``corner_lock_min_s`` keeps a fresh lock until the wheel
+# has been at full lock that way for 0.48 s; on the four archived runs' live detections it bridges
+# 10 such releases and lengthens one 90-degree exit by one frame.
+# Slowing down before the hairpins was weighed and left out: entries made and missed came at the
+# same throttle (0x95-0x96, then 0x98 at full lock) and phone-measured speed (finger: 178 / 188
+# made, 196 missed; the lobe was made at 200 px/s); the radius is set by the steering stops, the
+# lock arms 1-4 frames after the hairpin shows (too short for a car that needs ~0.4 s to change
+# speed), and the only byte below cruise is 0x94 - a coast would land at the lock, where the
+# tenth run stalled.
 PINK_LIVE_PID = {"corner_lock_on": 0.45, "corner_lock_off": 0.4, "corner_lock_frames": 2,
                  "corner_lock_cue": 0.15, "corner_lock_memory_s": 0.6, "corner_lock_bend": 0.3,
-                 "corner_lock_inside": 0.33, "corner_lock_clean_exit": True,
+                 "corner_lock_inside": 0.33, "corner_lock_clean_exit": True, "corner_lock_min_s": 0.48,
                  "turn_veto_side": 0.35, "turn_veto_bend": 0.3,
                  "integral_zone": 0.25, "integral_bleed_s": 0.5, "derivative_limit": 30.0}
 # Light, dark and auto keep live_pid_config() as it is.
