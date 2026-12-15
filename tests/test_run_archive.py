@@ -291,3 +291,19 @@ def test_live_with_out_records_there_without_an_archive(tmp_path, monkeypatch):
     assert main.main(["live", "--url", str(WHITE_TRACK), "--dry-run", "--headless", "--max-frames", "5",
                       "--track-theme", "light", "--no-record", "--runs-dir", str(runs)]) == 0
     assert not runs.exists()
+
+
+def test_git_info_keeps_the_first_changed_file_name_whole(monkeypatch):
+    # `git status --porcelain` starts a worktree change with a space (" M main.py"); stripping the whole
+    # output cut the first name to "ain.py" in every run_meta.json.
+    import subprocess
+
+    outputs = {"rev-parse HEAD": "c" * 40 + "\n", "rev-parse --abbrev-ref HEAD": "main\n",
+               "status --porcelain --untracked-files=no": " M main.py\n M src/control/pid_controller.py\n"}
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 0, stdout=outputs[" ".join(cmd[1:])], stderr="")
+
+    monkeypatch.setattr(archive.subprocess, "run", fake_run)
+    info = archive.git_info()
+    assert info["changed_files"] == ["main.py", "src/control/pid_controller.py"] and info["dirty"]

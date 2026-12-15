@@ -108,7 +108,7 @@ def git_info(repo: Path = REPO_ROOT, timeout: float = 5.0) -> dict:
                              timeout=timeout, encoding="utf-8", errors="replace")
         if out.returncode != 0:
             raise RuntimeError(out.stderr.strip() or f"git {args[0]} failed")
-        return out.stdout.strip()
+        return out.stdout.rstrip()  # not strip(): porcelain lines start with a status column (" M x")
 
     try:
         commit = git("rev-parse", "HEAD")

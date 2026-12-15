@@ -221,6 +221,10 @@ class PIDController(Controller):
             for d in self._cue_age:
                 self._cue_age[d] += dt
             speed = cfg.lost_speed if self._lost_time < cfg.lost_timeout_s else 0.0
+            if speed <= 0.0:
+                # Lost long enough to stop: the corner it was in is over (off the sheet, or picked up
+                # and put back). A lock kept to here held full lock on the straight it restarted on.
+                self._lock_dir = 0
             if cfg.start_confirm_frames > 0 and (speed <= 0.0 or self._parked):
                 self._parked = True
                 speed = 0.0  # a parked car does not creep off on a lane it saw for one frame

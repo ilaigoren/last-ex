@@ -92,3 +92,30 @@ def test_a_false_short_lock_is_not_held():
     # Armed for two frames only (not yet confirmed), then the lane is straight: released as before.
     rows = [(0.0, 0.0, 0.0)] * 3 + [(0.0, 0.6, 0.3)] * 2 + [(0.0, 0.0, 0.0)] * 3
     assert _wheels(0.48, rows) == _wheels(0.0, rows)
+
+
+def _lost():
+    return DetectionResult(found=False)
+
+
+def test_a_stop_after_a_lost_lane_ends_the_corner_lock():
+    # Run 21-04-32 frames 1089-1161: locked right, then off the sheet (lane lost 2.4 s, the car stopped)
+    # and put back by hand on a straight. The kept lock (guarded as fresh) held full right for 12 more
+    # frames on a lane that lay straight ahead. A short loss (< lost_timeout_s) still keeps the lock.
+    cfg = dataclasses.replace(main.live_pid_base("pink"), **HOLD)
+    lock = [(0.3, 0.7, 0.3)] * 6
+    back = [(0.76, 0.37, 0.0), (0.71, 0.42, 0.0), (0.45, 0.36, 0.0), (0.04, 0.37, 0.0), (-0.14, 0.10, 0.0),
+            (-0.22, -0.04, 0.0), (-0.23, -0.11, 0.0), (-0.20, -0.12, 0.0)]
+
+    def drive(n_lost):
+        pid = PIDController(cfg)
+        for row in lock:
+            pid.compute_controls(_seen(*row), DT)
+        assert pid.compute_controls(_seen(*lock[-1]), DT).wheel == 100.0
+        for _ in range(n_lost):
+            pid.compute_controls(_lost(), DT)
+        return [pid.compute_controls(_seen(*row), DT).wheel for row in back]
+
+    assert drive(3)[0] == 100.0                    # 0.12 s gap: the lane left the view, keep turning
+    after_stop = drive(int(cfg.lost_timeout_s / DT) + 5)
+    assert after_stop[0] < 100.0 and min(after_stop[-4:]) < 0.0  # steers by the lane it sees
