@@ -153,6 +153,20 @@ class PIDConfig:
     # The slow-down still sees the signal.
     turn_veto_side: float = 0.0
     turn_veto_bend: float = 0.0
+    # Outside setup (setup_dir 0 = off): for a track whose hairpins all turn one way (setup_dir +1 right,
+    # -1 left). Once a corner lock that way has let go, the car keeps to the OUTSIDE of such turns on the
+    # straight after it instead of re-centering: the lane-following error is offset by setup_bias. The
+    # offset starts once the car is no farther out than that, pauses while it is more than twice that
+    # far out (a car that ran wide steers back in as before) and ramps in over setup_ramp_s each time it
+    # starts (a lock that lets go for a few frames mid-corner barely feels it). On a straight the car
+    # settles about 1.5 x setup_bias off-center (near offset: with the live camera the far point moves a
+    # third as much as the near one). It ends when the next lock arms, either way, and on a lane-loss
+    # stop. A car whose full-lock circle is wider than a 180-degree hairpin leaves it two turning radii
+    # from where it turned in, so lane width taken on the outside before the turn is room at the exit.
+    # The D term ignores the offset (no kick when it starts).
+    setup_dir: int = 0
+    setup_bias: float = 0.0
+    setup_ramp_s: float = 0.5
     # Integral anti-windup (0 = off): integrate only while |error| <= integral_zone (a straight, the
     # car near the line) and not in a corner lock; outside it the integral decays toward zero with the
     # time constant integral_bleed_s (0 = it is just held).
@@ -198,6 +212,8 @@ class PIDController(Controller):
         self._full_dir = 0
         self._full_time = 0.0
         self._release_age = {1: float("inf"), -1: float("inf")}  # seconds since a lock that way let go
+        self._setup_armed = False  # outside setup: waiting for the car to be back in from the outside,
+        self._setup_age: Optional[float] = None  # then seconds since it started (None = not started)
 
     def compute_controls(self, detection: DetectionResult, dt: float) -> ControlCommand:
         cfg = self.config
@@ -225,6 +241,7 @@ class PIDController(Controller):
                 # Lost long enough to stop: the corner it was in is over (off the sheet, or picked up
                 # and put back). A lock kept to here held full lock on the straight it restarted on.
                 self._lock_dir = 0
+                self._setup_armed, self._setup_age = False, None  # ... and it may be put back anywhere
             if cfg.start_confirm_frames > 0 and (speed <= 0.0 or self._parked):
                 self._parked = True
                 speed = 0.0  # a parked car does not creep off on a lane it saw for one frame
@@ -233,11 +250,12 @@ class PIDController(Controller):
         self._found_streak += 1
 
         lock = self._corner_lock(detection.lookahead_offset, detection.curvature, dt, detection.offset)
-        error = cfg.near_weight * detection.offset + cfg.far_weight * detection.lookahead_offset
+        lane_error = cfg.near_weight * detection.offset + cfg.far_weight * detection.lookahead_offset
         if cfg.glitch_filter:
-            self._errors.append(error)
+            self._errors.append(lane_error)
             if len(self._errors) == 3:
-                error = sorted(self._errors)[1]
+                lane_error = sorted(self._errors)[1]
+        error = lane_error - self._setup_offset(lane_error, dt)  # 0 unless the outside setup is on
         if cfg.integral_zone > 0.0 and (abs(error) > cfg.integral_zone or lock):
             # A corner (or the car far off the line): the integral is for a steady pull on a
             # straight, and winding it up here would steer the next straight - and the next corner,
@@ -246,8 +264,8 @@ class PIDController(Controller):
                 self._integral *= max(0.0, 1.0 - dt / cfg.integral_bleed_s)
         else:
             self._integral = clamp(self._integral + error * dt, -cfg.integral_limit, cfg.integral_limit)
-        derivative = 0.0 if self._prev_error is None else (error - self._prev_error) / dt
-        self._prev_error = error
+        derivative = 0.0 if self._prev_error is None else (lane_error - self._prev_error) / dt
+        self._prev_error = lane_error
         if cfg.derivative_alpha < 1.0:
             derivative = self._derivative = (cfg.derivative_alpha * derivative
                                              + (1.0 - cfg.derivative_alpha) * self._derivative)
@@ -323,6 +341,21 @@ class PIDController(Controller):
                 self._parked = False
         return ControlCommand(wheel=self._wheel, speed=self._track_speed(speed, dt))
 
+    def _setup_offset(self, lane_error: float, dt: float) -> float:
+        """The error offset of the outside setup (``setup_dir``): 0 while it is off, else ramping up
+        to setup_dir * setup_bias, so the car aims for the outside of the next setup_dir turn."""
+        cfg = self.config
+        out = lane_error * cfg.setup_dir  # how far out the car is (error toward the setup_dir side)
+        if self._setup_age is not None and out > 2.0 * cfg.setup_bias:
+            self._setup_armed, self._setup_age = True, None  # it ran wide again: steer back in as before
+        elif self._setup_armed and out <= cfg.setup_bias:
+            self._setup_armed, self._setup_age = False, 0.0  # back in from the outside: start
+        if self._setup_age is None:
+            return 0.0
+        self._setup_age += dt
+        ramp = 1.0 if cfg.setup_ramp_s <= 0.0 else min(1.0, self._setup_age / cfg.setup_ramp_s)
+        return cfg.setup_dir * cfg.setup_bias * ramp
+
     def _held_curvature(self, detection: DetectionResult, dt: float) -> float:
         """The turn signal to steer by: the detector's, or a committed turn held through the
         frames on which the corner's border is not seen (``turn_hold_s``)."""
@@ -395,12 +428,15 @@ class PIDController(Controller):
         if d and ((ahead < cfg.corner_lock_off and not guarded) or (armed and lead == -d)):
             self._release_age[d] = 0.0
             self._lock_dir = 0  # the lane ahead is straight again (or bends the other way)
+            if cfg.setup_dir and d == cfg.setup_dir:
+                self._setup_armed = True  # a setup_dir turn is done: keep to its outside for the next one
             if cfg.corner_lock_clean_exit:
                 self._spent_dir = self._unwind_dir = d
                 if self._hold_dir == d:
                     self._hold_left = 0.0
         if not self._lock_dir and armed:
             self._lock_dir = lead
+            self._setup_armed, self._setup_age = False, None  # the next corner: the lock steers now
             self._lock_fresh = self._release_age[lead] >= 0.5  # a re-arm at a corner's end is not
             self._lock_frames = 0
             if lead == self._spent_dir:

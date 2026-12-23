@@ -215,7 +215,9 @@ def test_integral_does_not_wind_up_in_a_corner_and_steer_the_next_straight():
     corner = [_seen(0.6, 0.6, 0.3)] * 50  # 2 s in a right-hand corner, well off the line
     straight = [_seen(0.0, 0.0)] * 12  # car on the line: the wheel should settle at straight
     old = _wheels(live_pid_config(), corner + straight)[-1]
-    new = _wheels(_pink(), corner + straight)[-1]
+    # Without the outside setup, which after a right corner aims left of the line on purpose
+    # (tests/test_pink_setup.py): here only the integral is under test.
+    new = _wheels(dataclasses.replace(_pink(), setup_dir=0), corner + straight)[-1]
     assert old > 12.0       # the old integral (14.5 % of lock) still pulls right on the straight
     assert abs(new) < 1.0
 

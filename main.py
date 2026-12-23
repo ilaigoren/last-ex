@@ -181,10 +181,38 @@ LIVE_CAMERA = {"horizon": 0.555, "roi_top": 0.60, "width_slope": 2.4, "learn_wid
 # lock arms 1-4 frames after the hairpin shows (too short for a car that needs ~0.4 s to change
 # speed), and the only byte below cruise is 0x94 - a coast would land at the lock, where the
 # tenth run stalled.
+#
+# Fifteenth run (Dec 2026, pink, outputs/runs/2026-12-23_18-38-27, --pid hold.json): the straights and
+# 90-degree corners are clean; every miss is at a 180-degree RIGHT hairpin. Its full-lock circle is
+# wider than the hairpin, so the car leaves it two turning radii from where it turned in, whatever the
+# timing: the exit side is set by the entry side. The finger hairpin (after the two right 90s) was
+# entered at the lane center (near offset -0.05..+0.04) on all four laps and ran over its outer border
+# into the empty bay each time (the last lap did not recover). Over the 74 archived lobe passes (the
+# right hairpin after the two lefts) entries inside (<= -0.25) failed 6 of 11 times, central ones 5 of
+# 38, outside ones (> +0.15) 2 of 25. On the 76 archived finger approaches the straight before it
+# lasts a median 1.13 s, but the hairpin shows (lookahead >= 0.15) only 0.20 s before the lock - about
+# the command delay - so the setup cannot wait to see it. Instead: the car leaves a right 90 on its
+# outside (+0.2..+0.8), and the offset terms then pulled it across the lane (to -0.1..-1.0) and back to
+# the center before the finger. ``setup_*`` keeps it on the outside of right turns once a right lock lets
+# go, until the next lock arms. A left lock ends it, so the legs into the second left and into the lobe
+# are driven as before; only the short leg from the finger to the first left starts with it. It starts
+# once the car is back in from the outside, and pauses while the car is more than twice the bias out,
+# so a car that ran wide steers back in as before. On straights the car rides at near offset ~+0.22
+# (0.44 half-lanes; the lobe was made from +0.3..+0.5). The lobe miss of this run is not helped by it:
+# the second left let go after 2 frames (armed 0.40 s after the first left let go, so not "fresh" for
+# the minimum lock) and the car left it on the lobe's inside - a one-off in the 74 lobe passes;
+# loosening that guard would hold 38 false short locks of the archive. On the 17 archived runs' live
+# detections (30825 frames) every lock arms and lets go on the same frame as before; the legs after a
+# left lock change by <= 1 %; a right lock that lets go for a few frames mid-hairpin gets a median
+# 1.3 % (at most 13 %, from the integral the straight before left) less right steering in the gap; with
+# the car near the outer border (near offset > 0.4) it steers back in as before (median 0, the
+# integral aside). In a straight-lane model with the command delay the finger entry moves out by
+# +0.10 on average (up to +0.19; nothing with a 20 % steering deadband and the car already centred).
 PINK_LIVE_PID = {"corner_lock_on": 0.45, "corner_lock_off": 0.4, "corner_lock_frames": 2,
                  "corner_lock_cue": 0.15, "corner_lock_memory_s": 0.6, "corner_lock_bend": 0.3,
                  "corner_lock_inside": 0.33, "corner_lock_clean_exit": True, "corner_lock_min_s": 0.48,
                  "turn_veto_side": 0.35, "turn_veto_bend": 0.3,
+                 "setup_dir": 1, "setup_bias": 0.15, "setup_ramp_s": 0.4,
                  "integral_zone": 0.25, "integral_bleed_s": 0.5, "derivative_limit": 30.0}
 # Light, dark and auto keep live_pid_config() as it is.
 
