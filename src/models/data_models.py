@@ -34,6 +34,24 @@ class FramePacket:
 
 
 @dataclass(frozen=True)
+class BorderView:
+    """One frame's lane borders with what the overlay needs to steady them (display only).
+
+    Coordinates are pixels of the detector's small working image; a point of the original frame is
+    ``(x * scale, (y + top) * scale)``.
+    """
+
+    left: np.ndarray    # (n, 2) x, y, near the car first
+    right: np.ndarray
+    left_seen: bool     # False: not visible, guessed from the lane's width
+    right_seen: bool
+    line: np.ndarray    # uint8 mask (0 / 1): thin dark lines
+    sheet: np.ndarray   # uint8 mask (0 / 255): the track's sheet
+    scale: float
+    top: int
+
+
+@dataclass(frozen=True)
 class DetectionResult:
     """What the lane detector saw in one frame.
 
@@ -53,6 +71,7 @@ class DetectionResult:
     curvature: float = 0.0
     left_points: Tuple[Tuple[int, int], ...] = ()
     right_points: Tuple[Tuple[int, int], ...] = ()
+    borders: Optional[BorderView] = field(default=None, compare=False, repr=False)  # for the overlay
 
     @property
     def heading(self) -> float:

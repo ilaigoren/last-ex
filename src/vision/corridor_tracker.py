@@ -777,23 +777,3 @@ class SignalFilter:
                 self._pending = None
         self.value = a * x + (1.0 - a) * self.value
         return self.value
-
-
-class RailSmoother:
-    """EMA of a border polyline sampled on fixed scanline rows (display only)."""
-
-    def __init__(self, alpha: float = 0.45) -> None:
-        self.alpha = alpha
-        self.state: dict = {}
-
-    def reset(self) -> None:
-        self.state = {}
-
-    def update(self, points: Sequence[Tuple[float, float]]) -> List[Tuple[float, float]]:
-        new = {}
-        for x, r in points:
-            key = int(round(r))
-            old = self.state.get(key)
-            new[key] = x if old is None or abs(old - x) > 25.0 else self.alpha * x + (1 - self.alpha) * old
-        self.state = new
-        return [(new[int(round(r))], r) for _, r in points]

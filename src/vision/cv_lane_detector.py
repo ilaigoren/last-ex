@@ -67,8 +67,8 @@ import cv2
 import numpy as np
 
 from src.interfaces.lane_detector import LaneDetector
-from src.models.data_models import DetectionResult
-from src.vision.corridor_tracker import (AMBIGUOUS, DASH, NONE, CorridorGeometry, CorridorTracker, RailSmoother,
+from src.models.data_models import BorderView, DetectionResult
+from src.vision.corridor_tracker import (AMBIGUOUS, DASH, NONE, CorridorGeometry, CorridorTracker,
                                          SignalFilter, Trace, TraceRow, classify_blobs, demote_cut_dashes,
                                          extract_thin_lines)
 
@@ -475,7 +475,6 @@ class CVLaneDetector(LaneDetector):
         self._filters = (SignalFilter(cfg.corridor_offset_alpha, cfg.corridor_gate),
                          SignalFilter(cfg.corridor_lookahead_alpha, cfg.corridor_gate),
                          SignalFilter(cfg.corridor_turn_attack, 0.3, release=cfg.corridor_turn_release))
-        self._rails = (RailSmoother(), RailSmoother())
         self._uturn_dir = 0       # hairpin hold: direction (+1 right), frames left, held signal
         self._uturn_left = 0
         self._uturn_level = 0.0
@@ -746,7 +745,7 @@ class CVLaneDetector(LaneDetector):
         to_px = lambda pts: tuple((int(round(x * scale)), int(round((y + y0) * scale))) for x, y in pts)  # noqa: E731
         points = to_px(smoothed[::-1])
         self._drawn = points
-        left, right = self._rail_points(trace, sweeps)
+        left, right, left_seen, right_seen = self._rail_points(trace, sweeps)
 
         n_rows = max(len(rows), 1)
         support = sum((1.0 if t.dash is not None else 0.6) for t in trace.rows)
@@ -759,7 +758,8 @@ class CVLaneDetector(LaneDetector):
                                "hairpin_hold": self._uturn_dir if self._uturn_left > 0 else 0}
         result = DetectionResult(found=True, offset=offset, lookahead_offset=lookahead, confidence=confidence,
                                  center_points=points, roi_top=roi_top_px, curvature=turn,
-                                 left_points=to_px(left), right_points=to_px(right))
+                                 left_points=to_px(left.tolist()), right_points=to_px(right.tolist()),
+                                 borders=BorderView(left, right, left_seen, right_seen, line_u8, light, scale, y0))
         self._corridor_last = result
         return result
 
@@ -1029,36 +1029,38 @@ class CVLaneDetector(LaneDetector):
             return turn
         return d * max(turn * d, self._uturn_level)
 
-    def _rail_points(self, trace: Trace, sweeps) -> Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]:
-        """Left / right border polylines (process px, near the car first): seen crossings,
-        interpolated between them; beyond the seen span the center offset by the learned
-        half-width (shifted to meet the nearest seen point); then the border's sideways run."""
+    def _rail_points(self, trace: Trace, sweeps) -> Tuple[np.ndarray, np.ndarray, bool, bool]:
+        """Left / right border polylines (process px, near the car first) and whether each was seen,
+        for drawing only: the seen crossings, interpolated between them, then the border's sideways
+        run. Beyond the seen span the lane's center (a smooth curve through the traced rows) offset by
+        the learned half-width, shifted to meet the nearest seen point. This is one frame's view; the
+        overlay steadies it over time (``src/io/border_stabilizer.py``)."""
         geo = self._corridor.geometry
         rows = np.array([t.row for t in trace.rows], float)
         centers = np.array([t.center for t in trace.rows], float)
+        if len(rows) >= 6:  # the traced centers wobble from row to row: no guide for a steady border
+            u = (rows - rows.mean()) / max(float(np.ptp(rows)), 1.0)
+            basis = np.stack([np.ones_like(u), u, u * u])
+            centers = np.linalg.solve(basis @ basis.T, basis @ centers) @ basis  # least-squares parabola
 
-        def rail(side: str, sign: float, half) -> List[Tuple[float, float]]:
+        def rail(side: str, sign: float, half) -> Tuple[np.ndarray, bool]:
             prior = centers + sign * np.array([half(r) for r in rows])
-            seen = np.array([getattr(t, side) is not None for t in trace.rows])
-            if not seen.any():
-                return list(zip(prior.tolist(), rows.tolist()))
-            sr = rows[seen][::-1]  # ascending rows for np.interp
-            sx = np.array([getattr(t, side) for t, k in zip(trace.rows, seen) if k], float)[::-1]
-            xs = np.interp(rows, sr, sx)
-            below, above = rows > sr[-1], rows < sr[0]  # nearer the car / farther than any seen point
-            i_lo, i_hi = int(np.argmax(rows == sr[-1])), int(np.argmax(rows == sr[0]))
-            xs[below] = prior[below] + (sx[-1] - prior[i_lo])
-            xs[above] = prior[above] + (sx[0] - prior[i_hi])
-            return list(zip(xs.tolist(), rows.tolist()))
+            idx = [i for i, t in enumerate(trace.rows) if getattr(t, side) is not None]
+            if len(idx) < 3:
+                return np.column_stack([prior, rows]), False
+            sx = np.array([getattr(trace.rows[i], side) for i in idx], float)
+            xs = np.interp(rows, rows[idx][::-1], sx[::-1])
+            lo, hi = idx[0], idx[-1]
+            xs[:lo] = prior[:lo] + (sx[0] - prior[lo])
+            xs[hi + 1:] = prior[hi + 1:] + (sx[-1] - prior[hi])
+            run = [sw.points for sw in sweeps if sw.side == side and len(sw.points)]
+            if run:  # it turns off at the last seen row: no guess straight on from there
+                xs = xs[:hi + 1]
+            return np.vstack([np.column_stack([xs, rows[:len(xs)]])] + run), True
 
-        left = rail("left", -1.0, geo.hl)
-        right = rail("right", 1.0, geo.hr)
-        left = self._rails[0].update(left)
-        right = self._rails[1].update(right)
-        for sw in sweeps:
-            side = left if sw.side == "left" else right
-            side.extend((float(x), float(y)) for x, y in sw.points)
-        return left, right
+        left, left_seen = rail("left", -1.0, geo.hl)
+        right, right_seen = rail("right", 1.0, geo.hr)
+        return left, right, left_seen, right_seen
 
     def _corridor_lost(self, roi_top_px: int, hard: bool) -> DetectionResult:
         """No corridor this frame. Right after a steady lane, a missed frame repeats the last
@@ -1074,8 +1076,6 @@ class CVLaneDetector(LaneDetector):
         if self._corridor_age > cfg.corridor_memory_frames:
             for f in self._filters:
                 f.reset()
-            for r in self._rails:
-                r.reset()
             self._uturn_left = 0
             # Forget the half-widths learned on the last lane too: a hand-drawn track is wider in
             # some parts than others, and a fresh start traced against another part's widths may
