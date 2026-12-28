@@ -163,13 +163,19 @@ so these percentages are lower than in the demo videos.
 
 ### The recorded demo
 
-The three runs in [section 2](#2-the-three-demo-runs) are the recorded demo. To repeat it live:
+The three runs in [section 2](#2-the-three-demo-runs) are the recorded demo. To repeat it live, use the
+[Web Control Center](../README.md#-web-control-center):
 
-1. Turn on the car, join its WiFi and put it on the track, pointing along the lane.
-2. Lift the wheels and run `python main.py live --test-hardware` to check steering and motor.
-3. Start the command for the track. The cockpit window opens with the car stopped.
-4. Click **AUTO**. From here nobody touches the controls. **Space** is the emergency stop.
-5. Open `python main.py dashboard` to replay the run next to its measurements and phone video.
+1. Turn on the car and join its WiFi. Start the website with `python main.py dashboard --open`.
+2. In **Real Car**, open *Check without driving*, lift the wheels and run the self-test to check steering and motor.
+3. Put the car on the track, pointing along the lane. Choose the track colour and set the top and lowest speed to the throttle
+   range in [section 1](#1-results-in-one-table).
+4. Press **Connect to the car**. The car stands still. Press **Automatic**: from here nobody touches the controls. **Space** is
+   the emergency stop.
+5. Press **End session**, then open the recording in **Runs** to replay it next to its measurements.
+
+**From the terminal instead:** run `python main.py live --test-hardware`, then the command for the track from
+[section 2](#2-the-three-demo-runs). A window opens with the car stopped; click **AUTO**.
 
 ## 7. Conclusions
 

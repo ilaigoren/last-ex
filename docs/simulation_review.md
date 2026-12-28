@@ -55,10 +55,22 @@ All numbers below were measured programmatically on `videos/*.mp4` (OpenCV scrip
 | Markings | White (S < 60, V > 170): dashed center line + edge lines | White dashed center line (3 cm dashes) and edge lines |
 | Surroundings | Sand-yellow and green mat areas, red/white kerbs, wooden floor, cream walls | Sand background with green blobs, wood-coloured floor beyond the mat, cream wall; red/white kerbs on `playmat`'s sharp curves |
 | Where the road starts | Asphalt appears ~53 % down the frame and covers > 70 % of the bottom rows | Horizon at 48 %, detector ROI from 55 % down |
-| Road width vs. camera height | Width at depth *d* px below the horizon ≈ 2.2·*d*, so road width / camera height ≈ 2.2 | Road 11 cm, camera 5 cm (the 1:64 car in `assets/fpv_car_toy.jpg`) |
+| Road width vs. camera height | Width at depth *d* px below the horizon ≈ 2.2·*d*, so road width / camera height ≈ 2.2 | Road 11 cm, camera 5 cm (the 1:64 car in [fpv_car_toy.jpg](../reference/my-car-control-master/assets/fpv_car_toy.jpg)) |
 | Lens | Wide-angle (strong perspective, slight fisheye) | 110° horizontal FOV pinhole (no fisheye distortion) |
 
 The detector learns the road-width factor online, so small mismatches correct themselves.
+
+### Side by side
+
+![Two frames of the real camera next to matching views of our simulator](media/sim_vs_real.jpg)
+
+*Left: the real car's camera (top: `2026110811243200.mp4`, frame 396; bottom: `2026110811270800.mp4`, frame 120). Right: our
+simulator on `playmat`, with the car placed so that the detected center line runs the same way.*
+
+- **What matches:** the horizon, the perspective, the navy road, the white dashes and the red/white kerbs. This is what the lane
+  detector works with.
+- **What does not:** the real mat has neighbouring roads, blur, uneven light and a slightly curved picture
+  ([section 4](#4-known-gaps-sim-to-real)).
 
 ## 4. Known gaps (sim-to-real)
 * No fisheye distortion, motion blur, video compression artefacts or WiFi latency spikes.

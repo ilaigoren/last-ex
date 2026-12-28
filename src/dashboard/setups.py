@@ -21,8 +21,8 @@ _TRACK = re.compile(r"^(oval|stadium|bean|playmat|random:\d{1,6})$")
 SIM_MAX_S = 3600.0
 
 # Our car: its steering trim and controller settings are fixed. The page chooses the speed, and which of
-# our two tracks it stands on, because the lane finder must know the colour.
-CAR_THEMES = ("pink", "light")
+# the three tracks it stands on (pink sheet, white board, navy play-mat): the lane finder must know the colour.
+CAR_THEMES = ("pink", "light", "dark")
 CAR_ARGV = ["--gui", "--steer-center-byte", "0x75", "--steer-left-byte", "0x2A",
             "--pid", "hold.json"]
 CAR_SPEED = {"min": 0x92, "max": 0x93}  # what the page starts with: the hard course's race speed

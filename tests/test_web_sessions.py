@@ -326,13 +326,20 @@ def test_other_web_sites_and_bad_settings_are_refused(web):
 
 @pytest.mark.parametrize("options, raced", [({}, "pink --min-throttle 0x92 --max-throttle 0x93"),
                                             ({"min": 0x94, "max": 0x95}, "pink --max-throttle 0x95"),
-                                            ({"theme": "light", "min": 0x94, "max": 0x95}, "light --max-throttle 0x95")])
+                                            ({"theme": "light", "min": 0x94, "max": 0x95}, "light --max-throttle 0x95"),
+                                            ({"theme": "dark"}, "dark --min-throttle 0x92 --max-throttle 0x93")])
 def test_the_website_drives_with_the_race_commands(options, raced):
     """README, "The car in action": the page chooses the track colour and the speed, the trim and hold.json are fixed."""
     import main
     parse = main.build_parser().parse_args
     race = f"live --gui --track-theme {raced} --steer-center-byte 0x75 --steer-left-byte 0x2A --pid hold.json"
     assert vars(parse(setups.car_argv(options, archive.RUNS_DIR))) == vars(parse(race.split()))
+
+
+def test_the_page_offers_every_track_colour_the_car_can_use():
+    page = (Path(server_module.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+    buttons = page[page.index('id="car-theme"'):page.index('id="car-speed"')]
+    assert re.findall(r'data-theme="(\w+)"', buttons) == list(setups.CAR_THEMES) == ["pink", "light", "dark"]
 
 
 def test_setup_lists_everything_the_page_offers(web):

@@ -96,7 +96,7 @@ frames ([results summary](results_summary.md#2-real-fpv-videos-python-mainpy-vid
 
 ## 4. Testing strategy
 
-`python -m pytest` runs **733 tests** in about 4 minutes. No car, graphics card or internet is needed.
+`python -m pytest` runs **734 tests** in about 4 minutes. No car, graphics card or internet is needed.
 
 We test at five levels. The lower ones are fast and point to the exact fault; the higher ones show that the whole system works.
 

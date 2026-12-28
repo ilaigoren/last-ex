@@ -6,7 +6,7 @@ lane, and sends the steering and speed back to the car. Nobody touches the contr
 ![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)
 ![OpenCV](https://img.shields.io/badge/OpenCV-4.8%2B-5C3EE8?logo=opencv&logoColor=white)
 ![NumPy](https://img.shields.io/badge/NumPy-1.24%2B-013243?logo=numpy&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-733%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-734%20passing-brightgreen)
 ![Benchmark](https://img.shields.io/badge/benchmark-10%2F10%20passing-brightgreen)
 
 **Contents:** [The problem](#-the-problem) · [The car in action](#-the-car-in-action) ·
@@ -56,7 +56,7 @@ Laps are counted from the phone video by [a small program](src/engine/lap_counte
 
 Two 180° hairpins joined by an S-bend, with every corner tighter than the car's turning circle. The car has to enter each corner at the
 right spot and hold full lock, so we drive it slower. It completes 3 laps (17.0, 18.4 and 18.4 s), clipping one inner corner on the
-first. On lap 4, after 66 s, it turns in too wide and leaves the lane. The failsafe then stops the motor by itself.
+first and touching the outer line in places on the other two. On lap 4, after 66 s, it turns in too wide and leaves the lane. The failsafe then stops the motor by itself.
 
 ### 2. Easy pink course
 
@@ -76,9 +76,41 @@ touches the outer line there on laps 1 and 2, and runs wide on lap 5, 53 s in, w
 Our best run: 7 laps in a row, 6 of them within the minute, all between 8.5 and 9.2 s. The car stays between the borders for the whole
 video, and we stopped it by hand.
 
-### Repeat a race
+The full analysis, lap by lap: **[docs/framework_results.md](docs/framework_results.md)**.
 
-In the [Web Control Center](#-web-control-center), choose Pink or White and set the two speeds from the table. The same in the terminal:
+## 💻 Web Control Center
+
+One website for everything: the car, the simulator, your videos and the recordings.
+
+```bash
+python main.py dashboard --port 8000 --open
+```
+
+It opens http://localhost:8000. Stop it with Ctrl+C.
+
+| Tab | What it does |
+|---|---|
+| **Real Car** | One panel: choose the track (**Pink**, **White** or **Navy**), set the top and lowest speed, connect. Then switch between **Automatic** and **Manual**, change the speed while driving, and stop with the red button. Our car's steering trim and `hold.json` are already set. *Check without driving* holds the **rehearsal** (drive on the video of an earlier run; nothing is sent to the car) and the **hardware self-test**. |
+| **Simulator** | Drive, or let it drive, on five kinds of track. It opens as our real track, a **pink surface with black lines**; change any colour while it runs. |
+| **Video Overlay** | Upload any video filmed from the car's height and watch the lane being drawn on it, from ¼× to full speed. The video stays on your computer (`outputs/replays/`). |
+| **Runs** | Browse the recordings frame by frame, with charts, events, notes and a synced phone video. Tick two to compare them. |
+
+**📶 100 % offline.** Nothing is loaded from the internet, so it is safe to use on the car's Wi-Fi.
+
+**⌨️ Keys:** **W A S D** or arrows drive while held · **M** Automatic / Manual · **+ / −** top speed · **Space** or **Esc** stops, from every tab.
+
+**🛑 Safety**
+- The car stands still until you choose Automatic or press a drive key.
+- It stops by itself if the page is closed or freezes, if the website crashes, or if the video stops.
+- One browser tab has the controls. Others can watch, stop the car or take over.
+- The website runs the same `main.py live` as the terminal: same lane detector, controller and limits.
+
+**🎨 Simulator colours** are only for you: the car's camera keeps seeing the navy play-mat. Tick *The car's camera sees these colours too* to test the lane detector on them. It knows navy, white and pink tracks; on a red road, for example, it finds no lane.
+
+<details>
+<summary><b>Repeat a race</b>: the exact speeds and terminal commands</summary>
+
+In **Real Car**, choose Pink or White and set the two speeds from the [results table](#-the-car-in-action). The same in the terminal:
 
 ```bash
 # 1. hard pink   2. easy pink   3. white board
@@ -95,36 +127,7 @@ python main.py live --track-theme light --gui --max-throttle 0x95 --steer-center
 | `--pid hold.json` | Keeps a confirmed turn going for 0.2 s when the corner drops out of view ([hold.json](hold.json)). |
 | `setup_bias = 0` (default) | The car aims at the center line on straights and does not swing out before a corner. |
 
-The full analysis, lap by lap: **[docs/framework_results.md](docs/framework_results.md)**.
-
-## 💻 Web Control Center
-
-One website for everything: the car, the simulator, your videos and the recordings.
-
-```bash
-python main.py dashboard --port 8000 --open
-```
-
-It opens http://localhost:8000. Stop it with Ctrl+C.
-
-| Tab | What it does |
-|---|---|
-| **Real Car** | One panel: choose **Pink** or **White**, set the top and lowest speed, connect. Then switch between **Automatic** and **Manual**, change the speed while driving, and stop with the red button. Our car's steering trim and `hold.json` are already set. *Check without driving* holds the **rehearsal** (drive on the video of an earlier run; nothing is sent to the car) and the **hardware self-test**. |
-| **Simulator** | Drive, or let it drive, on five kinds of track. It opens as our real track, a **pink surface with black lines**; change any colour while it runs. |
-| **Video Overlay** | Upload any video filmed from the car's height and watch the lane being drawn on it, from ¼× to full speed. The video stays on your computer (`outputs/replays/`). |
-| **Runs** | Browse the recordings frame by frame, with charts, events, notes and a synced phone video. Tick two to compare them. |
-
-**📶 100 % offline.** Nothing is loaded from the internet, so it is safe to use on the car's Wi-Fi.
-
-**⌨️ Keys:** **W A S D** or arrows drive while held · **M** Automatic / Manual · **+ / −** top speed · **Space** or **Esc** stops, from every tab.
-
-**🛑 Safety**
-- The car stands still until you choose Automatic or press a drive key.
-- It stops by itself if the page is closed or freezes, if the website crashes, or if the video stops.
-- One browser tab has the controls. Others can watch, stop the car or take over.
-- The website runs the same `main.py live` as the terminal: same lane detector, controller and limits.
-
-**🎨 Simulator colours** are only for you: the car's camera keeps seeing the navy play-mat. Tick *The car's camera sees these colours too* to test the lane detector on them. It knows navy, white and pink tracks; on a red road, for example, it finds no lane.
+</details>
 
 ## ✅ Assignment checklist
 
@@ -147,7 +150,7 @@ It opens http://localhost:8000. Stop it with Ctrl+C.
 ```bash
 pip install -r requirements.txt
 python main.py dashboard --port 8000 --open     # the website
-python -m pytest                                # 733 tests, about 4 min
+python -m pytest                                # 734 tests, about 4 min
 ```
 
 No car is needed: start with the **Simulator** tab, or upload a video in **Video Overlay**.
@@ -156,7 +159,7 @@ No car is needed: start with the **Simulator** tab, or upload a video in **Video
 
 1. Turn the car on and join its Wi-Fi in Windows. Start the website and open **Real Car**: it shows when you are connected.
 2. **Lift the wheels off the ground** and run the self-test (*Check without driving*). The wheels must go left, right and straight, then roll forward gently.
-3. Put the car on the track, pointing along the lane. Choose **Pink** or **White**: on the wrong colour it cannot find the lane.
+3. Put the car on the track, pointing along the lane. Choose **Pink**, **White** or **Navy** (the original play-mat): on the wrong colour it cannot find the lane. Our recorded races are on pink and white. On navy the lane finder was checked on the course videos, so start slowly there.
 4. Set the speed, press **Connect to the car**, then **Automatic**. If it stalls in corners, raise the lowest speed.
 5. **Space** stops the car. **End session** stops it and saves the recording.
 
@@ -345,7 +348,7 @@ src/
 ├── ui/                            manual / automatic control (cockpit.py) + the --gui desktop window
 ├── runs/                          run archive: run_meta.json, KPIs / events, Markdown summary
 └── dashboard/                     the Web Control Center: server, driving sessions (worker.py), pages (static/)
-tests/                             733 tests (pytest)
+tests/                             734 tests (pytest)
 docs/                              the documents listed below, and media/ with the three demo videos
 videos/                            real FPV course videos
 outputs/                           runs/ (every real race), benchmark/, laps/, video_1–4/, sim_playmat/, tuned PID
@@ -360,7 +363,7 @@ reference/my-car-control-master/   course starter code (car protocol reference)
 
 ## 📚 Testing & documentation
 
-`python -m pytest` runs 733 tests in about 4 minutes, with no car or GPU. They cover vision, control, logging, the simulator, end-to-end races, live-mode safety, the website and its controls, video upload and [extreme situations](docs/testing_and_benchmark.md#extreme-situations-and-edge-cases): a dead camera, damaged files, heavy noise, nonsense input. All are headless except two short tests of the desktop window, which are skipped where Tk has no display.
+`python -m pytest` runs 734 tests in about 4 minutes, with no car or GPU. They cover vision, control, logging, the simulator, end-to-end races, live-mode safety, the website and its controls, video upload and [extreme situations](docs/testing_and_benchmark.md#extreme-situations-and-edge-cases): a dead camera, damaged files, heavy noise, nonsense input. All are headless except two short tests of the desktop window, which are skipped where Tk has no display.
 
 | Document | Contents |
 |---|---|
