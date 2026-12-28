@@ -50,7 +50,9 @@ def _seen(offset, lookahead, curvature=0.0):
 
 
 def _wheels(min_s, rows, flip=1):
-    pid = PIDController(dataclasses.replace(main.live_pid_base("pink"), **HOLD, corner_lock_min_s=min_s))
+    # The minimum lock alone: the seventeenth run's hairpin hold (which also holds an inside lock) is off.
+    pid = PIDController(dataclasses.replace(main.live_pid_base("pink"), **HOLD, corner_lock_min_s=min_s,
+                                            corner_lock_hairpin_s=0.0))
     return [pid.compute_controls(_seen(o * flip, a * flip, c * flip), DT).wheel for o, a, c in rows]
 
 

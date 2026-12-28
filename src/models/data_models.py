@@ -79,16 +79,22 @@ class ControlCommand:
     ``wheel`` is signed (easy steering math: 0 = straight). People see the
     assignment's scale instead, ``wheel_percent``: 0 % = full left,
     50 % = straight, 100 % = full right (so 55 % is "a bit right of forward").
+
+    ``throttle_cut`` (0 = none) takes up to that many bytes off the real car's steering throttle
+    boost (``RCConfig.steer_throttle_boost``): the controller's turn slow-down. It never takes more
+    than the boost itself, so the throttle never falls below what a straight gets at that speed.
     """
 
     wheel: float  # -100 (full left) .. 0 (straight) .. +100 (full right)
     speed: float  # 0 (stop) .. 100 (full forward); -100 .. 0 only with manual_reverse
     manual_reverse: bool = False  # set only by the cockpit's MANUAL reverse (S / Down / the down button)
+    throttle_cut: int = 0  # bytes off the steering throttle boost (0..32), see above
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "wheel", clamp(float(self.wheel), -WHEEL_LIMIT, WHEEL_LIMIT))
         low = -SPEED_LIMIT if self.manual_reverse else 0.0
         object.__setattr__(self, "speed", clamp(float(self.speed), low, SPEED_LIMIT))
+        object.__setattr__(self, "throttle_cut", int(clamp(round(float(self.throttle_cut)), 0, 0x20)))
 
     @property
     def wheel_percent(self) -> float:

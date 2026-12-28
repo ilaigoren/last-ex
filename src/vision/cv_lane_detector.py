@@ -69,7 +69,8 @@ import numpy as np
 from src.interfaces.lane_detector import LaneDetector
 from src.models.data_models import DetectionResult
 from src.vision.corridor_tracker import (AMBIGUOUS, DASH, NONE, CorridorGeometry, CorridorTracker, RailSmoother,
-                                         SignalFilter, Trace, classify_blobs, demote_cut_dashes, extract_thin_lines)
+                                         SignalFilter, Trace, classify_blobs, demote_cut_dashes,
+                                         extract_thin_lines)
 
 
 @dataclass
@@ -165,6 +166,18 @@ class LaneDetectorConfig:
     # ---- track colour theme (see the module docstring)
     track_theme: str = "dark"         # "dark" | "light" | "pink" | "auto"
     auto_theme_frames: int = 25       # auto: votes needed (1 s at 25 fps), then locked
+    # auto, lane votes (False = colour votes, below): a frame votes only for a theme whose LANE it shows -
+    # light: the light sheet (its own gate) carrying >= 2 dash-sized thin dark lines with sheet across
+    # them; dark: navy road carrying >= 2 accepted white dashes. Anything else abstains. Colour alone voted
+    # for whatever filled the view before the car was on the track: on the first 400 frames of the 30
+    # archived live runs it locked dark 6 times (the bluish grey floor is inside the navy range) and voted
+    # light for white walls, and on a dim white sheet (V ~104, below the white range) it locked dark.
+    auto_lane_vote: bool = False
+    # ... a light vote's dashes are INK: at their darkest at most this share of the sheet's median
+    # brightness (black lines on the live frames and white_track.mp4: median 0.12-0.57; the sheet
+    # being found by its own level, a plain bluish grey floor is a "sheet" too, and its noise
+    # specks pass as dashes - but at 0.75-0.88: they voted light on every frame).
+    auto_light_dash_ratio: float = 0.6
     # auto: a frame only votes when it shows enough of a mat - navy road covering this share of
     # the ROI (>= 45 % on the real play-mat videos), or white covering light_min_road_fraction
     # (>= 74 % on white_track.mp4). Off-mat frames (car in a hand, wall, floor) abstain, so they
@@ -188,6 +201,47 @@ class LaneDetectorConfig:
     # (a dash of a sideways lane: mat above and below). Off = either direction counts, which
     # also lets pieces of the mat border pass (mat beside them along the border, floor beyond).
     light_perpendicular_dash_test: bool = False
+    # light theme, adaptive sheet (False = the HSV range above): the white sheet is found by its OWN
+    # level in each frame instead of absolute thresholds. Whiteness W = V - light_sheet_sat_weight * S
+    # (bright AND neutral); sheet = W >= light_sheet_ratio * W_ref, W_ref = the ROI's 90th percentile of W
+    # over pixels that are not blown out (V < 250, so ceiling-light glare cannot raise it), and V >=
+    # light_sheet_min_value, S <= light_upper's S. The line image is the brightness scaled so the sheet's
+    # median sits at light_line_level (exposure-independent contrast, as on pink).
+    # On the four live light-track frames in tests/data (weight 1, ratio 0.68) it keeps ~85 % of the old
+    # mask (the vignetted sheet corners drop out) and drops even a floor at 0.74 x the sheet, S 22.
+    # Why (Dec 2026, white_track.mp4 under the real car's conditions): 38 % darker exposure puts the
+    # sheet at V ~104, under light_lower's absolute 110 - the lane was found on 11 % of the on-lane
+    # frames, and auto locked DARK and drove the white sheet at full lock; a light grey floor (S 22-33,
+    # V 0.65-0.74 x the sheet) passed the white range and the relative gate (0.75 x p90), so hand-held
+    # views over it were taken for a lane on 56-74 % of their frames. The archived room's floor is bluish
+    # grey (H 95, S 29, V 99): neutral enough for S <= 70, but its whiteness is ~0.4 x the sheet's.
+    light_adaptive_sheet: bool = False
+    light_sheet_ratio: float = 0.68
+    light_sheet_sat_weight: float = 1.0
+    light_sheet_min_value: int = 60
+    light_line_level: float = 180.0
+    # ... and a white sheet is the brightest surface in view: its median V must reach this share of the
+    # ROI's 75th-percentile V (blown-out pixels aside), else there is no white sheet in view. Without it
+    # the most neutral surface won whatever its brightness: beside the pink sheet (S ~118) the bluish grey
+    # floor became "the white sheet" on all 30 archived pink runs. Measured: a white sheet's median is
+    # >= 0.88 x that level (5th percentile, white_track.mp4 under every emulated live condition, and the
+    # live test frames 0.97); the floor/wall candidates beside the pink sheet 0.77 (median).
+    light_sheet_brightest: float = 0.85
+    # light corridor: the on-the-sheet gate (0 = light_min_road_fraction). The lane widths are still
+    # learned only with the sheet filling light_min_road_fraction of the ROI. With the live camera the
+    # sheet's share of the ROI falls under 0.45 wherever the car runs along the sheet's edge or faces an
+    # outer corner, the lines in plain view: lost at 0.45, and the car stopped (white_track.mp4 frames
+    # 358-366; on the 30 archived pink runs the sheet filled < 45 % of the ROI on 14 % of the driving
+    # frames, < 30 % on 7 %). It cannot go much lower: a car lifted off the sheet and turned on its side
+    # sees white walls and hands at 0.17-0.32, and the tracker follows their edges (white_track.mp4's
+    # hand-held frames 696-790: taken for a lane on 43 % at 0.15, 8 % at 0.3).
+    light_min_sheet_fraction: float = 0.0
+    # light corridor, fresh start: a lane found with ONE dash only needs BOTH borders traced (>= 3 rows
+    # each) - or one border all along the trace (>= 3/4 of its rows: in a corner the inner border is
+    # out of view) - not 6 border rows on any side. With the lower sheet gate, the car on the mat's
+    # margin facing a lane that runs ACROSS the view (live_mat_border.png: 6 + 2 border rows of 11)
+    # otherwise started on one sideways dash plus the mat border's pieces.
+    light_fresh_both_borders: bool = False
 
     # ---- pink theme: a COLOURED sheet with thin lines on it - white (or black) - on a floor of any
     # brightness. Brightness cannot tell this sheet from its lines (white ink V ~255 vs pink ~238)
@@ -449,6 +503,10 @@ class CVLaneDetector(LaneDetector):
         cfg = self.config
         h0, w0 = frame.shape[:2]
         hsv, y0, h, w = self._prepare(frame)
+        if cfg.track_theme == "auto" and cfg.auto_lane_vote and not any(self._theme_votes):
+            # No lane of either theme seen yet: nothing to follow. The dark detector ran here by
+            # default and took blue jeans and laptops for a road (live_start_offmat.jpg).
+            return self._lost(int(round(y0 * w0 / float(w))))
         if self._frame_theme == "pink" or (self._frame_theme == "light" and cfg.light_corridor):
             return self._detect_corridor(hsv, y0, h, w, frame.shape)
         masks = self._masks_from(hsv, y0, h, w)
@@ -550,7 +608,9 @@ class CVLaneDetector(LaneDetector):
         light, val = self._sheet_and_lines(hsv)
         pink = self._frame_theme == "pink"
         sheet_share = cv2.countNonZero(light) / float(max(light.size, 1))
-        if sheet_share < (cfg.color_min_sheet_fraction if pink else cfg.light_min_road_fraction):
+        gate = (cfg.color_min_sheet_fraction if pink
+                else (cfg.light_min_sheet_fraction or cfg.light_min_road_fraction))
+        if sheet_share < gate:
             return self._corridor_lost(roi_top_px, hard=True)
         if pink and cfg.color_max_hue_spread > 0.0 and self._hue_spread(hsv, light) > cfg.color_max_hue_spread:
             return self._corridor_lost(roi_top_px, hard=True)  # skin, not the sheet: a hand at the lens
@@ -728,7 +788,12 @@ class CVLaneDetector(LaneDetector):
             near = horizon + 0.35 * (trace.rows[0].row - horizon)
             if trace.near_mismatches(near) > 2:
                 return False  # solid lines in the center's place / dashes on the borders: not a lane
-            return dashes >= max(2, cfg.light_min_dashes) or (dashes >= 1 and borders >= 6)
+            if dashes >= max(2, cfg.light_min_dashes):
+                return True
+            if cfg.light_fresh_both_borders and self._frame_theme == "light":
+                along = max(trace.n_left, trace.n_right) >= 0.75 * len(trace.rows)  # one border, all the way
+                return dashes >= 1 and ((trace.n_left >= 3 and trace.n_right >= 3) or along)
+            return dashes >= 1 and borders >= 6
         return trace.n_dash_rows >= 1 or trace.n_left >= 3 or trace.n_right >= 3
 
     @staticmethod
@@ -969,13 +1034,17 @@ class CVLaneDetector(LaneDetector):
         r1 = max(int(round(y1 * h0 / h)), r0 + 1)
         small = cv2.resize(frame[r0:min(r1, h0)], (w, y1 - y0), interpolation=cv2.INTER_AREA)
         hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
-        self._update_theme(hsv)
+        self._update_theme(hsv, y0, h)
         return hsv, y0, h, w
 
     def _masks_from(self, hsv: np.ndarray, y0: int, h: int, w: int) -> _Masks:
-        cfg = self.config
         if self._frame_theme in SHEET_THEMES:
             return self._light_masks(hsv, y0, h, w)
+        return self._dark_masks(hsv, y0, h, w)
+
+    def _dark_masks(self, hsv: np.ndarray, y0: int, h: int, w: int) -> _Masks:
+        """Masks for the dark play-mat: navy road, white dashes (see the module docstring)."""
+        cfg = self.config
         asphalt = cv2.inRange(hsv, np.array(cfg.asphalt_lower), np.array(cfg.asphalt_upper))
         asphalt = cv2.morphologyEx(asphalt, cv2.MORPH_OPEN, self._open_kernel)
         bp = cfg.white_bridge_px
@@ -1019,31 +1088,93 @@ class CVLaneDetector(LaneDetector):
         axes, elongation = self._blob_axes(labels, centroids)
         return _Masks(road, dash, labels, centroids, accepted, y0, axes, elongation)
 
-    def _update_theme(self, hsv: np.ndarray) -> str:
+    def _update_theme(self, hsv: np.ndarray, y0: int = 0, h: int = 0) -> str:
         """The theme for this frame. In auto mode, vote until locked.
 
-        A frame votes only when it clearly shows a mat (see ``auto_min_navy_fraction``);
-        until the lock, the current majority is used (a tie, e.g. no votes yet, means dark).
+        A frame votes only when it clearly shows a mat (see ``auto_min_navy_fraction``) - or, with
+        ``auto_lane_vote``, a lane of that theme; until the lock, the current majority is used (a
+        tie, e.g. no votes yet, means dark).
         """
         cfg = self.config
         if self.theme_locked:
             return self._frame_theme
-        n = max(hsv.shape[0] * hsv.shape[1], 1)
-        navy = cv2.countNonZero(cv2.inRange(hsv, np.array(cfg.asphalt_lower), np.array(cfg.asphalt_upper)))
-        white = cv2.countNonZero(cv2.inRange(hsv, np.array(cfg.light_lower), np.array(cfg.light_upper)))
-        if white > navy and white >= cfg.light_min_road_fraction * n:
-            self._theme_votes[1] += 1
-        elif navy >= white and navy >= cfg.auto_min_navy_fraction * n:
-            self._theme_votes[0] += 1
+        if cfg.auto_lane_vote:
+            vote = self._lane_vote(hsv, y0, h or hsv.shape[0])
         else:
+            n = max(hsv.shape[0] * hsv.shape[1], 1)
+            navy = cv2.countNonZero(cv2.inRange(hsv, np.array(cfg.asphalt_lower), np.array(cfg.asphalt_upper)))
+            white = cv2.countNonZero(cv2.inRange(hsv, np.array(cfg.light_lower), np.array(cfg.light_upper)))
+            if white > navy and white >= cfg.light_min_road_fraction * n:
+                vote = 1
+            elif navy >= white and navy >= cfg.auto_min_navy_fraction * n:
+                vote = 0
+            else:
+                vote = None
+        if vote is None:
             self._theme_abstained += 1  # no mat in view: no evidence either way
+        else:
+            self._theme_votes[vote] += 1
         self._frame_theme = "light" if self._theme_votes[1] > self._theme_votes[0] else "dark"
         return self._frame_theme
 
-    def _sheet_and_lines(self, hsv: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        """The sheet (uint8 mask) and the image its lines are DARK strokes in (uint8), per theme.
+    def _lane_vote(self, hsv: np.ndarray, y0: int, h: int) -> Optional[int]:
+        """``auto_lane_vote``: 1 (light) / 0 (dark) for the one theme whose lane this frame shows,
+        None when it shows neither (or, ambiguously, both)."""
+        light, dark = self._shows_light_lane(hsv, y0, h), self._shows_dark_lane(hsv, y0, h)
+        if light != dark:
+            return 1 if light else 0
+        return None
 
-        light: the white HSV range, and brightness itself (black ink on white).
+    def _shows_light_lane(self, hsv: np.ndarray, y0: int, h: int) -> bool:
+        """A white sheet (the light corridor's own gate) carrying at least two dash-sized thin dark
+        lines with sheet across them (beside a dash running up the view, above and below one
+        running sideways), on a sheet that is not a textured floor (line density)."""
+        cfg = self.config
+        sheet, val = self._sheet_and_lines(hsv, theme="light")
+        size = float(max(sheet.size, 1))
+        if cv2.countNonZero(sheet) < (cfg.light_min_sheet_fraction or cfg.light_min_road_fraction) * size:
+            return False
+        line, _ = extract_thin_lines(val, self._line_kernel, cfg.corridor_min_contrast,
+                                     cfg.corridor_rel_contrast, cfg.corridor_sheet_fraction)
+        line_u8 = line.astype(np.uint8)
+        if cv2.countNonZero(line_u8) > cfg.corridor_max_line_density * size:
+            return False
+        n, labels, stats, centroids = cv2.connectedComponentsWithStats(line_u8, connectivity=8)
+        if n < 3:
+            return False
+        kinds = classify_blobs(stats, centroids, y0, cfg.horizon * h, cfg.corridor_dash_len,
+                               cfg.corridor_dash_len_per_d2, cfg.dash_min_area + 2)
+        demote_cut_dashes(kinds, stats, sheet.shape[1])
+        vp = cfg.dash_vertical_bridge_px
+        on_right = cv2.dilate(sheet, self._sheet_h_kernel, anchor=(0, 0)) > 0
+        on_left = cv2.dilate(sheet, self._sheet_h_kernel, anchor=(vp - 1, 0)) > 0
+        below = cv2.dilate(sheet, self._vbridge_kernel, anchor=(0, 0)) > 0
+        above = cv2.dilate(sheet, self._vbridge_kernel, anchor=(0, vp - 1)) > 0
+        area = np.maximum(stats[:, cv2.CC_STAT_AREA], 1)
+        lr = np.bincount(labels[line], weights=(on_left & on_right)[line], minlength=n) / area
+        ab = np.bincount(labels[line], weights=(above & below)[line], minlength=n) / area
+        across = np.where(stats[:, cv2.CC_STAT_HEIGHT] >= stats[:, cv2.CC_STAT_WIDTH], lr, ab)
+        darkest = np.full(n, 255, np.uint8)
+        np.minimum.at(darkest, labels[line], val[line])
+        level = float(np.median(val[sheet > 0])) if cv2.countNonZero(sheet) else 255.0
+        ink = darkest <= cfg.auto_light_dash_ratio * level
+        return int(np.count_nonzero((kinds == DASH) & (across >= cfg.dash_min_on_road_fraction) & ink)) >= 2
+
+    def _shows_dark_lane(self, hsv: np.ndarray, y0: int, h: int) -> bool:
+        """Navy road covering ``auto_min_navy_fraction`` of the ROI and carrying at least two
+        accepted white dashes (dash-sized, bright, with road on both sides)."""
+        cfg = self.config
+        masks = self._dark_masks(hsv, y0, h, hsv.shape[1])
+        if cv2.countNonZero(masks.road) < cfg.auto_min_navy_fraction * max(masks.road.size, 1):
+            return False
+        return int(np.count_nonzero(masks.accepted)) >= 2
+
+    def _sheet_and_lines(self, hsv: np.ndarray, theme: Optional[str] = None) -> Tuple[np.ndarray, np.ndarray]:
+        """The sheet (uint8 mask) and the image its lines are DARK strokes in (uint8), per theme
+        (``theme``, default: this frame's).
+
+        light: the white HSV range, and brightness itself (black ink on white) - or, with
+        ``light_adaptive_sheet``, the sheet by its own whiteness level (``_adaptive_white_sheet``).
         pink: the sheet's hue range, and min(brightness, chroma) scaled so the sheet's median sits
         at ``color_line_level``: white ink is as bright as the sheet but uncoloured, black ink is
         both dark and (with ``color_chroma_soft``) uncoloured - either is a dark stroke here. The
@@ -1051,7 +1182,9 @@ class CVLaneDetector(LaneDetector):
         it ignores the dark floor beyond a white sheet."""
         cfg = self.config
         val = hsv[..., 2]
-        if self._frame_theme != "pink":
+        if (theme or self._frame_theme) != "pink":
+            if cfg.light_adaptive_sheet:
+                return self._adaptive_white_sheet(hsv)
             lower = np.array(cfg.light_lower)
             if cfg.light_relative_value > 0.0 and hsv.size:
                 lower[2] = max(int(lower[2]), int(cfg.light_relative_value * np.percentile(val, 90)))
@@ -1074,6 +1207,43 @@ class CVLaneDetector(LaneDetector):
         lines = np.minimum(v * (cfg.color_line_level / max(v_ref, 1.0)),
                            chroma * (cfg.color_line_level / max(c_ref, 1.0)))
         return sheet, np.clip(lines, 0, 255).astype(np.uint8)
+
+    def _adaptive_white_sheet(self, hsv: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """White sheet by its own whiteness in this frame (see ``light_adaptive_sheet``), and the
+        brightness scaled so the sheet's median sits at ``light_line_level`` (lines: dark strokes).
+
+        Whiteness ``W = V - k * S``: the sheet bright whatever the exposure, a coloured or grey floor
+        well below it (~0.4x for the archived room's floor), and the car's blue LED glow or a warm
+        white balance on the sheet (V and S up together) about as white as the rest. ``W_ref``
+        ignores blown-out pixels (V >= 250): a glare spot no longer decides what counts as white.
+        The line image stays brightness (as without this option: the whiteness would turn the floor's
+        colour noise into texture), only its scale follows the sheet."""
+        cfg = self.config
+        sat, val = hsv[..., 1], hsv[..., 2]
+        white = cv2.addWeighted(val, 1.0, sat, -float(cfg.light_sheet_sat_weight), 0.0)  # uint8: >= 0
+        w_sub, v_sub = white[::2, ::2], val[::2, ::2]
+        unclipped = v_sub < 250
+        if np.count_nonzero(unclipped) >= max(16, 0.1 * v_sub.size):
+            ref = float(np.percentile(w_sub[unclipped], 90))
+        else:  # (nearly) all blown out: whatever is that bright is the sheet
+            ref = 250.0
+        ref = max(ref, float(cfg.light_sheet_min_value))
+        thr = int(np.ceil(cfg.light_sheet_ratio * ref))
+        sheet = ((white >= thr) & (val >= cfg.light_sheet_min_value)
+                 & (sat <= cfg.light_upper[1])).astype(np.uint8) * 255
+        sheet = cv2.morphologyEx(sheet, cv2.MORPH_OPEN, self._open_kernel)
+        on = sheet[::2, ::2] > 0
+        bright = float(np.percentile(v_sub[unclipped] if unclipped.any() else v_sub, 75))
+        if np.count_nonzero(on) >= 16:
+            v_ref = float(np.median(v_sub[on]))
+            if v_ref < cfg.light_sheet_brightest * bright:
+                # The most neutral surface is not the brightest one: a grey floor beside a coloured
+                # sheet (the pink track's floor, V ~99 beside the sheet's ~204), not a white sheet.
+                sheet[:] = 0
+        else:
+            v_ref = float(np.percentile(v_sub, 90))
+        lines = cv2.convertScaleAbs(val, alpha=cfg.light_line_level / max(v_ref, 1.0))  # saturates at 255
+        return sheet, lines
 
     def _hue_spread(self, hsv: np.ndarray, sheet: np.ndarray) -> float:
         """Inter-quartile range of the hue over the sheet's pixels (subsampled), unwrapped past 179

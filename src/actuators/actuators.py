@@ -182,11 +182,13 @@ def command_to_bytes(command: ControlCommand, config: RCConfig, allow_reverse: b
         return int(steering), int(max(REVERSE_FLOOR, THROTTLE_STOP - (mirrored - THROTTLE_STOP)))
     if command.speed <= 0:
         return int(steering), THROTTLE_STOP
-    return int(steering), _forward_throttle(command.speed, command.wheel, config)
+    return int(steering), _forward_throttle(command.speed, command.wheel, config,
+                                            getattr(command, "throttle_cut", 0))
 
 
-def _forward_throttle(speed: float, wheel: float, config: RCConfig) -> int:
-    """Throttle byte for Speed ``speed`` > 0 %: always 0x80 < byte <= 0xFF."""
+def _forward_throttle(speed: float, wheel: float, config: RCConfig, cut: int = 0) -> int:
+    """Throttle byte for Speed ``speed`` > 0 %: always 0x80 < byte <= 0xFF. ``cut`` takes up to that
+    many bytes off the steering boost (never more than the boost: not below the straight's byte)."""
     # RCConfig validates the range, but clamp again so even a config edited after creation can
     # never produce a byte below STOP (reverse) or above 0xFF, and min never exceeds max.
     high = int(clamp(config.max_throttle, THROTTLE_STOP, THROTTLE_FULL))
@@ -195,7 +197,8 @@ def _forward_throttle(speed: float, wheel: float, config: RCConfig) -> int:
     throttle = clamp(round(throttle), low, high)
     boost = int(clamp(getattr(config, "steer_throttle_boost", 0), 0, 0x20))
     if boost:  # on top of the range (steering friction), never above 0xFF
-        throttle = min(THROTTLE_FULL, throttle + int(round(boost * min(abs(wheel), 100.0) / 100.0)))
+        extra = int(round(boost * min(abs(wheel), 100.0) / 100.0))
+        throttle = min(THROTTLE_FULL, throttle + max(0, extra - max(0, int(cut))))
     return int(throttle)
 
 

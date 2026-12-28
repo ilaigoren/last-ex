@@ -327,8 +327,11 @@ def test_old_light_settings_took_the_ceiling_and_mat_border_for_a_lane():
 
 
 def test_relative_brightness_gate_rejects_the_light_floor_beside_the_mat():
-    assert _live_detector(light_relative_value=0.0).detect(_frame("live_mat_border.png")).found
-    assert not _live_detector().detect(_frame("live_mat_border.png")).found
+    # The absolute HSV sheet (before light_adaptive_sheet) and its gates, on its own:
+    old = dict(light_adaptive_sheet=False, light_min_sheet_fraction=0.0, light_fresh_both_borders=False)
+    assert _live_detector(light_relative_value=0.0, **old).detect(_frame("live_mat_border.png")).found
+    assert not _live_detector(**old).detect(_frame("live_mat_border.png")).found
+    assert not _live_detector().detect(_frame("live_mat_border.png")).found  # the live preset as it is
 
 
 def test_relative_brightness_gate_follows_the_frame_not_an_absolute_level():

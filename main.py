@@ -26,10 +26,11 @@ from pathlib import Path
 from src.actuators.actuators import (DEFAULT_MAX_THROTTLE, DEFAULT_MIN_THROTTLE, ByteMappedSimActuator,
                                      MockActuator, RCActuator, RCConfig, SimActuator)
 from src.actuators.hardware_test import run_hardware_test
-from src.control.pid_controller import PIDConfig, PIDController, live_pid_config
+from src.control.pid_controller import PIDConfig, PIDController, ThemePresetController, live_pid_config
 from src.engine.autonomous_loop import AutonomousLoop, LoopStats
 from src.engine.benchmark import (DEFAULT_SCENARIOS, TABLE_HEADER, Scenario, format_row,
                                   make_simulator, run_benchmark, tune)
+from src.interfaces.controller import Controller
 from src.io.data_logger import DataLogger
 from src.io.overlay_renderer import OverlayRenderer
 from src.io.video_sources import (DEFAULT_RTSP_URL, RTSP_BACKENDS, RTSP_TRANSPORTS, FileVideoSource,
@@ -95,12 +96,26 @@ def load_pid(path: str | None, base: PIDConfig | None = None) -> PIDConfig:
 # swings back (lookahead 0.4 below its peak, or past straight), the car cuts inside, or the other
 # way commits. On the replay of that run frames 0-623 (both 90-degree corners, all straights) are
 # unchanged; the U-turn's signal is committed from frame 624 instead of capped at 0.35.
+#
+# White sheet in live (Dec 2026, videos/white_track.mp4 replayed under the real car's conditions:
+# its 1280x720 stream, lower horizon, the current room's bluish grey floor, exposure, glare): the
+# light theme found the lane on 4 % of the on-lane frames of the composite "live" replay (11 % at
+# 38 % darker exposure: absolute V >= 110), and auto locked DARK from the floor or a dim sheet.
+#  * the sheet is found by its own whiteness level in each frame, and only if it is the brightest
+#    surface in view (light_adaptive_sheet, light_sheet_brightest);
+#  * the on-the-sheet gate is 0.3 of the ROI instead of 0.45 (light_min_sheet_fraction): at the
+#    sheet's edge and outer corners the lane was lost with its lines in plain view - and a fresh start
+#    on one dash needs both borders (light_fresh_both_borders);
+#  * auto votes only for a theme whose LANE it sees (auto_lane_vote) and stays lost until then.
+# The light / auto controller gets the proven corner-lock family too (LIGHT_LIVE_PID below).
 LIVE_CAMERA = {"horizon": 0.555, "roi_top": 0.60, "width_slope": 2.4, "learn_width": False,
                "light_relative_value": 0.75, "light_perpendicular_dash_test": True,
                "corridor_turn_apex": True, "corridor_turn_far": 0.4, "corridor_turn_near": 0.65,
                "corridor_turn_min": 0.2, "corridor_wall_q": 0.6, "corridor_wall_cap": 0.35,
                "corridor_wall_outer_q": 0.7, "corridor_wall_tip_q": 0.5, "corridor_wall_lead": 0.3,
-               "corridor_uturn_frames": 20, "corridor_uturn_settle": 0.4}
+               "corridor_uturn_frames": 20, "corridor_uturn_settle": 0.4,
+               "light_adaptive_sheet": True, "light_min_sheet_fraction": 0.3,
+               "light_fresh_both_borders": True, "auto_lane_vote": True}
 
 
 # Tenth run (Dec 2026, pink track, outputs/live + top-down video_1 at --max-throttle 0x97 and video_2
@@ -208,19 +223,78 @@ LIVE_CAMERA = {"horizon": 0.555, "roi_top": 0.60, "width_slope": 2.4, "learn_wid
 # the car near the outer border (near offset > 0.4) it steers back in as before (median 0, the
 # integral aside). In a straight-lane model with the command delay the finger entry moves out by
 # +0.10 on average (up to +0.19; nothing with a 20 % steering deadband and the car already centred).
-PINK_LIVE_PID = {"corner_lock_on": 0.45, "corner_lock_off": 0.4, "corner_lock_frames": 2,
-                 "corner_lock_cue": 0.15, "corner_lock_memory_s": 0.6, "corner_lock_bend": 0.3,
-                 "corner_lock_inside": 0.33, "corner_lock_clean_exit": True, "corner_lock_min_s": 0.48,
-                 "turn_veto_side": 0.35, "turn_veto_bend": 0.3,
+#
+# Sixteenth run (Dec 2026, pink, seven archived runs 19-36-01..19-53-36 with the setup above, five of
+# them at --max-throttle 0x94): turns slowed down by 20-25 % on request, straights unchanged. The corner
+# speed can be measured in the onboard video: at full lock the turning radius is set by the steering
+# stops, so the yaw rate (the room shifting sideways above the horizon) is proportional to the speed.
+# In run 2026-12-15_21-35-14, whose throttle was lowered while driving, right turns at full-lock 0x94
+# yawed 23 % slower than at 0x97 (median 411 vs 537 px/s), ~7-8 % a byte. ``turn_throttle_cut`` takes
+# 3 of the 4 steering-boost bytes away while a corner lock is held (full lock 0x95 instead of 0x98 at
+# --min-throttle 0x94) and gives them back on the frame the lock lets go. Too little throttle at full
+# lock has stalled this car before: at full-lock 0x95 after 0x91-0x92 straights run
+# 2026-12-15_21-40-37 stopped dead in two right turns (5.8 s, 8.7 s), and left turns at 0x94 after
+# 0x90-0x91 straights crawled (median 85 px/s). So a turn never gets less than the straight's byte, and
+# after 3 s at full lock the full boost is back (99 % of the archive's 448 corners at 0x98 took under
+# 2.2 s, ~2.9 s 23 % slower). That slower turns alone decide the hairpins is not shown by the archive: the
+# corner speed at 0x98 fell from 655 to 379 px/s over the evening's runs (battery), and the two
+# slowest runs still lost the lane at a right turn.
+#
+# Seventeenth run (Dec 2026, pink, 2026-12-23_20-43-15 and 20-47-40 with the turn slow-down: much
+# better, except the first hairpin): the finger. Slowed down, its lock let go ~0.55 s in on 5 of its 9
+# passes (before: 14 of 64), 3 times for good (lane lost, stop; before: 2 of 64). The far point dips
+# (lookahead -0.28..+0.23) with the car on the inside (near offset -0.33..-0.50) at about the same angle
+# as before (~200 px of camera yaw), but later on the clock: after the 0.48 s minimum lock. In 9 of the
+# 10 such releases of the slowed runs (near offset <= -0.3, under 0.6 s at full lock) the far point was
+# back within 1-5 frames, by 0.70 s: frames in which the car was still turning (command delay ~0.2 s).
+# ``corner_lock_hairpin_s`` holds a right lock with the car on its inside up to 0.7 s. Slowed down, the
+# right 90s that the car left on their inside let go at 0.73 s or later; at full speed some did from
+# ~0.6 s, so the hold needs the slow-down. On the five slowed runs' live detections it holds those 10
+# locks and one more by a frame (on the right-only loop of 20-46-20), and changes no other lock.
+#
+# The proven sheet-track controller (tenth to fifteenth runs above, all committed and replayed on the
+# archive's live detections): corner lock with its cue / bend arming, inside compensation, clean exit
+# and minimum hold, the turn-signal veto, integral anti-windup and the D-term cap. None of it depends on
+# where a track's corners are, only on corners that are tighter than the car's full-lock circle. (The
+# stale lock is cleared on a lane-loss stop by the controller itself, and the full-lock throttle boost is
+# --steer-throttle-boost: both for every theme.)
+SHEET_LIVE_PID = {"corner_lock_on": 0.45, "corner_lock_off": 0.4, "corner_lock_frames": 2,
+                  "corner_lock_cue": 0.15, "corner_lock_memory_s": 0.6, "corner_lock_bend": 0.3,
+                  "corner_lock_inside": 0.33, "corner_lock_clean_exit": True, "corner_lock_min_s": 0.48,
+                  "turn_veto_side": 0.35, "turn_veto_bend": 0.3,
+                  "integral_zone": 0.25, "integral_bleed_s": 0.5, "derivative_limit": 30.0}
+# Pink only, on top: the outside setup is tied to the pink sheet's layout (its 180-degree hairpins all
+# turn right), and the turn slow-down with the hairpin hold that needs it is still being tried there.
+PINK_LIVE_PID = {**SHEET_LIVE_PID,
+                 "corner_lock_hairpin_s": 0.7, "corner_lock_hairpin_inside": 0.3,
                  "setup_dir": 1, "setup_bias": 0.15, "setup_ramp_s": 0.4,
-                 "integral_zone": 0.25, "integral_bleed_s": 0.5, "derivative_limit": 30.0}
-# Light, dark and auto keep live_pid_config() as it is.
+                 "turn_throttle_cut": 3, "turn_throttle_cut_max_s": 3.0}
+# White sheet, black lines (Dec 2026): its tape lines and corners are drawn like the pink sheet's (both
+# tighter than the car's full-lock circle), so --track-theme light - and auto once it reads a white sheet,
+# see live_controller - drives with the proven sheet controller; nothing pink-only.
+LIGHT_LIVE_PID = dict(SHEET_LIVE_PID)
+LIVE_PID_BY_THEME = {"pink": PINK_LIVE_PID, "light": LIGHT_LIVE_PID}
+# Dark keeps live_pid_config() as it is (auto too, until it settles on light).
 
 
 def live_pid_base(theme: str | None) -> PIDConfig:
-    """The live controller for a detector theme: ``live_pid_config()``, plus PINK_LIVE_PID on pink."""
+    """The live controller for a detector theme: ``live_pid_config()``, plus the theme's preset
+    (PINK_LIVE_PID on pink, LIGHT_LIVE_PID on light; dark and auto: none)."""
     base = live_pid_config()
-    return replace(base, **PINK_LIVE_PID) if theme == "pink" else base
+    extra = LIVE_PID_BY_THEME.get(theme or "")
+    return replace(base, **extra) if extra else base
+
+
+def live_controller(detector: CVLaneDetector, pid_path: str | None) -> Controller:
+    """The live controller for ``detector``'s theme (``--pid`` JSON on top). With ``auto`` it follows
+    the theme the detector settles on: the light preset from the first frame it reads as a white
+    sheet - the theme is only known once the camera sees the track, the controller preset was fixed
+    at start-up before, so auto drove a white sheet without the corner lock."""
+    theme = detector.config.track_theme
+    if theme != "auto":
+        return PIDController(load_pid(pid_path, live_pid_base(theme)))
+    presets = {t: load_pid(pid_path, live_pid_base(t)) for t in ("dark", "light")}
+    return ThemePresetController(lambda: detector.theme, presets, initial=detector.theme)
 
 
 THEME_HELP = ("dark = navy road + white dashes, light = white sheet + thin black lines, pink = pink sheet + "
@@ -274,7 +348,7 @@ def cmd_video_overlay(args: argparse.Namespace) -> None:
     # Load the configs first: a typo in --vision-config / --pid must not truncate an existing log.csv.
     live = getattr(args, "live_preset", False)
     detector = CVLaneDetector(load_vision(args, LaneDetectorConfig(**LIVE_CAMERA) if live else None))
-    controller = PIDController(load_pid(args.pid, live_pid_base(detector.config.track_theme) if live else None))
+    controller = live_controller(detector, args.pid) if live else PIDController(load_pid(args.pid))
     source = FileVideoSource(args.input, max_frames=args.max_frames)
     out_dir = args.out or str(Path("outputs") / Path(args.input).stem)
     if live and Path(out_dir).resolve() == Path(args.input).resolve().parent:
@@ -429,8 +503,8 @@ def cmd_live(args: argparse.Namespace) -> None:
         run_hardware_test(RCActuator(rc))  # no video needed; always ends with stop + center
         return
     detector = CVLaneDetector(load_vision(args, base=LaneDetectorConfig(**LIVE_CAMERA)))
-    pid_config = load_pid(args.pid, base=live_pid_base(detector.config.track_theme))
-    controller = PIDController(pid_config)
+    controller = live_controller(detector, args.pid)
+    pid_config = controller.config
     url = args.url or f"rtsp://{args.ip}/live/ch00_1"
     source = open_live_source(url, transport=args.rtsp_transport, backend=args.rtsp_backend)
     # Without --out every recorded run gets its own folder under --runs-dir (copied to outputs/live
@@ -503,7 +577,9 @@ def cmd_live(args: argparse.Namespace) -> None:
                     diagnostics.close()
             finally:
                 if recorder is not None:  # never raises; the car is already stopped
-                    recorder.finish(outcome, theme_summary=detector.theme_summary())
+                    # auto: the preset the controller drove with once the theme was known
+                    recorder.finish(outcome, theme_summary=detector.theme_summary(),
+                                    pid_config=controller.config if controller.config is not pid_config else None)
     print_summary(stats, out_dir if logger else None, source.get_fps())
     if recorder is not None and archive:
         print(f"run archive      : {out_dir} (copied to {LIVE_DIR}; browse with: python main.py dashboard)")

@@ -34,12 +34,14 @@ def _wheels(cfg, detections):
     return [pid.compute_controls(d, DT).wheel for d in detections]
 
 
-def test_extras_are_off_for_the_simulator_and_for_light_dark_and_auto():
+def test_extras_are_off_for_the_simulator_and_for_dark_and_auto():
     for cfg in (PIDConfig(), live_pid_config()):
         assert (cfg.corner_lock_on, cfg.integral_zone, cfg.derivative_limit, cfg.corner_lock_bend,
                 cfg.corner_lock_inside) == (0.0,) * 5
-    for theme in ("light", "dark", "auto", None):
+    for theme in ("dark", "auto", None):
         assert main.live_pid_base(theme) == live_pid_config()
+    # the white sheet shares the corner-lock family (see test_light_live.py)
+    assert main.live_pid_base("light") == dataclasses.replace(live_pid_config(), **main.LIGHT_LIVE_PID)
     pink = _pink()
     assert pink == dataclasses.replace(live_pid_config(), **main.PINK_LIVE_PID)
     assert pink.corner_lock_on > 0.0 and pink.corner_lock_cue > 0.0
@@ -174,7 +176,7 @@ def _locks(cfg, detections):
 def test_lock_holds_while_the_car_has_cut_inside_the_turn(direction):
     s = -direction  # the fixture is a LEFT turn; mirrored for a right one
     seq = [_seen(o * s, la * s, c * s) for o, la, c in LEFT_CUT_INSIDE]
-    pink = dataclasses.replace(_pink(), corner_lock_min_s=0.0)  # the inside share alone
+    pink = dataclasses.replace(_pink(), corner_lock_min_s=0.0, corner_lock_hairpin_s=0.0)  # the inside share alone
     new = _locks(pink, seq)
     old = _locks(dataclasses.replace(pink, corner_lock_inside=0.0), seq)
     lock = direction

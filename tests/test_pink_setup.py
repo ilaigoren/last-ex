@@ -83,8 +83,10 @@ def test_the_setup_is_off_outside_the_pink_preset():
     assert PIDConfig().setup_bias == live_pid_config().setup_bias == 0.0
     pink = main.live_pid_base("pink")
     assert pink.setup_dir == 1 and pink.setup_bias == pytest.approx(0.15)
-    for theme in ("light", "dark", "auto", None):
+    for theme in ("dark", "auto", None):
         assert main.live_pid_base(theme) == live_pid_config()
+    light = main.live_pid_base("light")  # the white sheet's preset: the corner lock, not this
+    assert light.setup_dir == 0 and light.setup_bias == 0.0
 
 
 def test_nothing_changes_before_a_right_lock():

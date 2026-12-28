@@ -119,9 +119,10 @@ def test_white_ink_reads_as_a_line_although_it_is_as_bright_as_the_sheet():
 
 
 def test_the_light_theme_still_reads_brightness(monkeypatch):
-    """Regression: the light theme's sheet and line image are exactly what they were."""
+    """Regression: the light theme's sheet and line image are exactly what they were (the absolute
+    HSV sheet; the live preset's adaptive white sheet is tested in test_light_live.py)."""
     monkeypatch.setattr(Scene, "palette", LIGHT_PALETTE)
-    det = live_detector()
+    det = live_detector(light_adaptive_sheet=False)
     hsv = det._prepare(straight())[0]
     sheet, lines = det._sheet_and_lines(hsv)
     assert np.array_equal(lines, hsv[..., 2])
@@ -376,13 +377,16 @@ def test_a_dash_cut_by_the_image_edge_is_not_trusted():
 
 
 def test_the_light_theme_keeps_its_gates_and_its_dashes(monkeypatch):
-    """None of the pink-only rules touch the light track: its 0.45 sheet share still applies."""
+    """None of the pink-only rules touch the light track: its own sheet-share gate still applies -
+    light_min_road_fraction (0.45), or the live preset's light_min_sheet_fraction."""
     monkeypatch.setattr(Scene, "palette", LIGHT_PALETTE)
     frame = narrow_sheet(0.05, 40.0)
-    det = live_detector()
+    det = live_detector(light_min_sheet_fraction=0.0)
     sheet, _ = det._sheet_and_lines(det._prepare(frame)[0])
-    assert cv2.countNonZero(sheet) / sheet.size < 0.45
+    share = cv2.countNonZero(sheet) / sheet.size
+    assert share < 0.45
     assert not any(r.found for r in run(det, [frame] * 4))
+    assert not any(r.found for r in run(live_detector(light_min_sheet_fraction=share + 0.02), [frame] * 4))
 
 
 # ------------------------------------------------------------------ speed

@@ -46,7 +46,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-from typing import Deque, Optional
+from typing import Callable, Deque, Dict, Optional
 
 from src.interfaces.controller import Controller
 from src.models.data_models import WHEEL_LIMIT, ControlCommand, DetectionResult, clamp
@@ -145,6 +145,14 @@ class PIDConfig:
     # or two was a false one, e.g. armed by a one-frame jump of the trace). An S-bend (the lane ahead
     # leaning the other way, armed) still releases at once.
     corner_lock_min_s: float = 0.0
+    # Hairpin hold (0 = off; needs setup_dir and the turn slow-down): the minimum lock goes on up to
+    # corner_lock_hairpin_s for a lock toward setup_dir while the car is on its inside (near offset *
+    # direction <= -corner_lock_hairpin_inside). Part-way round a hairpin the far point dips for a few
+    # frames (lines run across the view); turning slower (turn_throttle_cut) the car gets there after
+    # corner_lock_min_s, and the lock let go there. A 90-degree corner the car leaves on its inside ends
+    # later than corner_lock_hairpin_s when slowed down, but not always at full speed: off without the cut.
+    corner_lock_hairpin_s: float = 0.0
+    corner_lock_hairpin_inside: float = 0.3
     # Turn-signal plausibility (0 = off): no feed-forward, commit or hold toward a turn while the lane
     # itself lies the OTHER way - its near or far point at least turn_veto_side off-center on the other
     # side, or the lane ahead bending the other way ((lookahead - offset) * dir <= -turn_veto_bend) with
@@ -167,6 +175,15 @@ class PIDConfig:
     setup_dir: int = 0
     setup_bias: float = 0.0
     setup_ramp_s: float = 0.5
+    # Turn slow-down (0 = off): while a corner lock is held, take this many bytes off the real car's
+    # steering throttle boost (RCConfig.steer_throttle_boost, scaled by |wheel|: +4 at full lock by
+    # default), so the car turns slower than with the full boost; the full mapping is back on the frame
+    # the lock lets go (the straight). Only boost bytes are taken: a turn never gets less throttle than
+    # a straight at the same Speed %. A car that crawls or stops at the lower byte gets the full boost
+    # back once a corner has been locked for turn_throttle_cut_max_s (0 = no limit); a re-arm within
+    # 0.5 s of a release (a dip mid-corner) goes on with that corner's clock.
+    turn_throttle_cut: int = 0
+    turn_throttle_cut_max_s: float = 3.0
     # Integral anti-windup (0 = off): integrate only while |error| <= integral_zone (a straight, the
     # car near the line) and not in a corner lock; outside it the integral decays toward zero with the
     # time constant integral_bleed_s (0 = it is just held).
@@ -214,6 +231,7 @@ class PIDController(Controller):
         self._release_age = {1: float("inf"), -1: float("inf")}  # seconds since a lock that way let go
         self._setup_armed = False  # outside setup: waiting for the car to be back in from the outside,
         self._setup_age: Optional[float] = None  # then seconds since it started (None = not started)
+        self._turn_time = 0.0  # turn slow-down: seconds the current corner has been locked
 
     def compute_controls(self, detection: DetectionResult, dt: float) -> ControlCommand:
         cfg = self.config
@@ -245,7 +263,8 @@ class PIDController(Controller):
             if cfg.start_confirm_frames > 0 and (speed <= 0.0 or self._parked):
                 self._parked = True
                 speed = 0.0  # a parked car does not creep off on a lane it saw for one frame
-            return ControlCommand(wheel=self._wheel, speed=self._track_speed(speed, dt))
+            return ControlCommand(wheel=self._wheel, speed=self._track_speed(speed, dt),
+                                  throttle_cut=self._throttle_cut(dt))
         self._lost_time = 0.0
         self._found_streak += 1
 
@@ -339,7 +358,19 @@ class PIDController(Controller):
                 speed = 0.0  # steer already, but only drive once the lane is steady
             else:
                 self._parked = False
-        return ControlCommand(wheel=self._wheel, speed=self._track_speed(speed, dt))
+        return ControlCommand(wheel=self._wheel, speed=self._track_speed(speed, dt),
+                              throttle_cut=self._throttle_cut(dt))
+
+    def _throttle_cut(self, dt: float) -> int:
+        """Bytes off the steering throttle boost for the turn slow-down (``turn_throttle_cut``):
+        while a corner lock is held, until that corner has been locked turn_throttle_cut_max_s."""
+        cfg = self.config
+        if cfg.turn_throttle_cut <= 0 or not self._lock_dir:
+            return 0
+        self._turn_time += dt
+        if 0.0 < cfg.turn_throttle_cut_max_s < self._turn_time:
+            return 0  # crawling or stopped at the lower byte: the full boost again
+        return cfg.turn_throttle_cut
 
     def _setup_offset(self, lane_error: float, dt: float) -> float:
         """The error offset of the outside setup (``setup_dir``): 0 while it is off, else ramping up
@@ -424,7 +455,7 @@ class PIDController(Controller):
         self._full_dir = full
         self._lock_frames += 1
         guarded = (d and self._lock_fresh and self._lock_frames > max(1, cfg.corner_lock_frames)
-                   and self._full_time < cfg.corner_lock_min_s)
+                   and (self._full_time < cfg.corner_lock_min_s or self._hairpin_hold(d, offset)))
         if d and ((ahead < cfg.corner_lock_off and not guarded) or (armed and lead == -d)):
             self._release_age[d] = 0.0
             self._lock_dir = 0  # the lane ahead is straight again (or bends the other way)
@@ -438,16 +469,58 @@ class PIDController(Controller):
             self._lock_dir = lead
             self._setup_armed, self._setup_age = False, None  # the next corner: the lock steers now
             self._lock_fresh = self._release_age[lead] >= 0.5  # a re-arm at a corner's end is not
+            if self._lock_fresh:
+                self._turn_time = 0.0  # a new corner: the turn slow-down's clock starts again
             self._lock_frames = 0
             if lead == self._spent_dir:
                 self._spent_dir = 0  # the lane leans in again: a new lock, so a new commit may follow
         return self._lock_dir
+
+    def _hairpin_hold(self, d: int, offset: float) -> bool:
+        """The minimum lock's extension (``corner_lock_hairpin_s``): a lock toward setup_dir, not yet
+        corner_lock_hairpin_s at full lock, the car on its inside, the turn slow-down on."""
+        cfg = self.config
+        return (cfg.corner_lock_hairpin_s > 0.0 and cfg.turn_throttle_cut > 0 and d == cfg.setup_dir
+                and self._full_time < cfg.corner_lock_hairpin_s
+                and offset * d <= -cfg.corner_lock_hairpin_inside)
 
     def _track_speed(self, speed: float, dt: float) -> float:
         """Remember the speed sent (rise limit) and how long the car has been fast (entry coast)."""
         self._speed = speed
         self._fast_time = self._fast_time + dt if speed >= self.config.coast_from_speed else 0.0
         return speed
+
+
+class ThemePresetController(Controller):
+    """A PIDController whose settings follow a track theme that is only known while driving: the
+    detector's ``auto`` theme, which settles on dark or light from what the camera sees. Each frame
+    it uses ``presets[theme_of()]`` (a theme without a preset keeps the current settings), so with
+    auto the car drives a white sheet exactly like ``--track-theme light`` once the detector reads
+    it as one. The state (integral, wheel, corner lock) carries over a switch: auto switches while it
+    votes, and until a theme finds a lane the car is parked (start confirm) anyway."""
+
+    def __init__(self, theme_of: Callable[[], str], presets: Dict[str, PIDConfig],
+                 initial: Optional[str] = None) -> None:
+        if not presets:
+            raise ValueError("ThemePresetController needs at least one preset")
+        self.theme_of = theme_of
+        self.presets = dict(presets)
+        self.theme = initial if initial in self.presets else next(iter(self.presets))
+        self.pid = PIDController(self.presets[self.theme])
+
+    @property
+    def config(self) -> PIDConfig:
+        return self.pid.config
+
+    def compute_controls(self, detection: DetectionResult, dt: float) -> ControlCommand:
+        theme = self.theme_of()
+        if theme != self.theme and theme in self.presets:
+            self.theme = theme
+            self.pid.config = self.presets[theme]
+        return self.pid.compute_controls(detection, dt)
+
+    def reset(self) -> None:
+        self.pid.reset()
 
 
 def live_pid_config() -> PIDConfig:
@@ -527,7 +600,9 @@ def live_pid_config() -> PIDConfig:
     {"turn_hold_s": 0.2, "turn_hold_exit": 0.15}) with diagnostics.csv now logging the signal.
 
     Tenth run (pink track): ``main.PINK_LIVE_PID`` adds the corner lock, integral anti-windup and
-    D-term cap on top of this preset for ``--track-theme pink`` only (see the comment there).
+    D-term cap on top of this preset for ``--track-theme pink`` (see the comment there). The proven,
+    layout-independent part of it (``main.SHEET_LIVE_PID``) is also the white-sheet preset
+    (``main.LIGHT_LIVE_PID``: ``--track-theme light``, and ``auto`` once it reads a white sheet).
 
     Second run: the pulse throttle of the first preset made the car crawl and stall under steering
     load, so the car drives continuously in curves, steers progressively harder in bends, and rides

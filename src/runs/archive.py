@@ -392,7 +392,10 @@ class LiveRunRecorder:
             print(f"warning          : could not write {META_NAME}: {exc}")
         return self.meta
 
-    def finish(self, status: str, theme_summary: Optional[str] = None) -> Optional[dict]:
+    def finish(self, status: str, theme_summary: Optional[str] = None,
+               pid_config: Any = None) -> Optional[dict]:
+        """``pid_config``: the controller settings, if they changed during the run (``auto``
+        switches to the preset of the theme it settles on)."""
         if self.meta is None:
             return None
         try:
@@ -407,6 +410,8 @@ class LiveRunRecorder:
                             duration_s=round((ended - self.started).total_seconds(), 1),
                             files=present_files(self.run_dir))
                 meta["resolved"] = dict(meta.get("resolved") or {}, theme_summary=theme_summary)
+                if pid_config is not None:
+                    meta["resolved"]["pid_config"] = _jsonable(pid_config)
                 meta["summary"] = compute_summary(self.run_dir, meta.get("video_fps"))
                 if self.mirror_to is not None:
                     meta["mirrored_to"] = str(self.mirror_to)
