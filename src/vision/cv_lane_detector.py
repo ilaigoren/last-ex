@@ -69,7 +69,7 @@ import numpy as np
 from src.interfaces.lane_detector import LaneDetector
 from src.models.data_models import DetectionResult
 from src.vision.corridor_tracker import (AMBIGUOUS, DASH, NONE, CorridorGeometry, CorridorTracker, RailSmoother,
-                                         SignalFilter, Trace, classify_blobs, demote_cut_dashes,
+                                         SignalFilter, Trace, TraceRow, classify_blobs, demote_cut_dashes,
                                          extract_thin_lines)
 
 
@@ -280,6 +280,12 @@ class LaneDetectorConfig:
     # the left border (run 2026-12-28_13-46-25 frame 238: center x 327 -> 145 px in one frame, offset
     # +0.73 -> +0.06, the wheel steered off the sheet). Off for light / dark.
     color_keep_lane: bool = True
+    # Pink only: the lane lies on the sheet (_onto_sheet). Off the lane's outer side only its outer
+    # border is left in view, and the trace took it for the inner one: the center then lay a half-width
+    # out on the bare floor and read "nearly centered" with the car over a half-lane outside (run
+    # 2026-12-28_15-59-26: 58 such frames; the corner lock let go in the lobe at frame 822 and in the finger
+    # at 659, both times off the sheet). A one-border center on the floor moves to the border's sheet side.
+    color_lane_on_sheet: bool = True
 
     # ---- light theme: three-line corridor tracker (src/vision/corridor_tracker.py). Off = the
     # dash-only light detector above (kept for comparison / regression).
@@ -680,6 +686,8 @@ class CVLaneDetector(LaneDetector):
         trace = self._corridor_trace(rows, crossings, w, fresh)
         if trace is None:
             return self._corridor_lost(roi_top_px, hard=False)
+        if pink and cfg.color_lane_on_sheet:
+            trace = self._onto_sheet(trace, light)
         if sheet_share >= cfg.light_min_road_fraction:
             # The lane's widths are learned only with the sheet filling the view (always so on the
             # light track, whose gate is this share): a pink view past the sheet's edge, or of a
@@ -805,6 +813,36 @@ class CVLaneDetector(LaneDetector):
             if len(past) >= 3 and float(np.median(past)) >= -4.0:
                 return True
         return False
+
+    def _onto_sheet(self, trace: Trace, sheet: np.ndarray) -> Trace:
+        """``trace``, or - if it follows ONE border whose lane would lie on the bare floor while the
+        sheet is on the border's other side - the same border in the other role (``color_lane_on_sheet``)."""
+        if trace.n_true_dash_rows >= 3 or (trace.n_left >= 3) == (trace.n_right >= 3):
+            return trace  # dashes in view, or both borders (or neither): the roles are not in doubt
+        side, other, out = ("right", "left", 1) if trace.n_right >= 3 else ("left", "right", -1)
+        geo = self._corridor.geometry
+        rh, w = sheet.shape
+        floor = seen = beyond = beyond_seen = 0
+        moved: List[TraceRow] = []
+        for t in trace.rows:
+            x = getattr(t, side)
+            if x is None:
+                continue
+            r = min(int(t.row), rh - 1)
+            c = int(round(t.center))
+            if 0 <= c < w:
+                seen += 1
+                floor += not sheet[r, max(c - 3, 0):c + 4].any()  # (a printed line is not floor)
+            b = int(round(x)) + 8 * out
+            if 3 <= b < w - 3:
+                beyond_seen += 1
+                beyond += bool(sheet[r, b - 3:b + 4].any())
+            half = geo.hl(t.row) if out > 0 else geo.hr(t.row)
+            moved.append(TraceRow(row=t.row, center=float(x + out * half), **{
+                other: x, f"{other}_kind": getattr(t, f"{side}_kind"), f"{other}_label": getattr(t, f"{side}_label")}))
+        if seen < 4 or floor < 0.6 * seen or beyond_seen < 3 or beyond < 0.6 * beyond_seen:
+            return trace
+        return Trace(moved)
 
     def _corridor_ok(self, trace: Trace, fresh: bool) -> bool:
         """Enough of a corridor? A fresh start needs real dashes (a white sheet with two black

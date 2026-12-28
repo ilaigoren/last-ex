@@ -39,7 +39,10 @@ LEFTS = [(0.41, -0.194, -0.018), (0.406, -0.213, -0.013), (0.397, -0.214, -0.009
          (-0.972, -0.725, 0.012), (-0.958, -0.832, 0.008), (-0.951, -0.857, 0.006), (-0.93, -0.77, 0.004),
          (-0.909, -0.352, 0.056), (-0.862, -0.104, 0.277), (-0.816, -0.258, 0.194), (-0.772, -0.015, 0.135),
          (-0.742, 0.123, 0.296), (-0.699, 0.205, 0.207)]
-OFF = {"corner_lock_arm_inside": 0.0}
+# What this file is about, without the later additions (tests/test_pink_hairpin_entry.py):
+ALONE = {"corner_lock_arm_from_s": 0.3, "corner_lock_arm_level": 0.0, "corner_lock_second_inside": 0.0,
+         "corner_lock_sure": 0.0}
+OFF = {**ALONE, "corner_lock_arm_inside": 0.0}
 
 # Run 2026-12-28_15-44-14, frames 908-975: the second left armed at 955, 0.40 s after the first let go, and
 # let go again at 959 with the lane still to the left. The lane ahead crosses +0.10 at 967.
@@ -94,12 +97,12 @@ def test_second_turn_arming_is_on_in_the_pink_preset_only():
         assert main.live_pid_base(theme).corner_lock_arm_inside == 0.0
     pink = main.live_pid_base("pink")
     assert (pink.corner_lock_arm_inside, pink.corner_lock_arm_from_s,
-            pink.corner_lock_arm_to_s) == pytest.approx((0.33, 0.3, 1.2))
+            pink.corner_lock_arm_to_s) == pytest.approx((0.33, 0.12, 1.2))
     assert pink.setup_bias == 0.0
 
 
 def test_the_second_left_locks_earlier_and_the_first_is_unchanged():
-    old, new = _locks(LEFTS, **OFF), _locks(LEFTS)
+    old, new = _locks(LEFTS, **OFF), _locks(LEFTS, **ALONE)
     armed = 844 - FIRST
     assert old[armed - 1] == 0 and old[armed] == -1            # as driven
     first = next(i for i in range(len(old)) if old[i] != new[i])
@@ -109,7 +112,7 @@ def test_the_second_left_locks_earlier_and_the_first_is_unchanged():
 
 def _as_driven():
     """The controller of that run: no lock within 0.5 s of the last release was a new turn."""
-    pid = _pid()
+    pid = _pid(**ALONE)
     arming = pid._arming_lean
     second = pid._second_turn
 
@@ -123,7 +126,7 @@ def _as_driven():
 
 
 def test_the_second_left_holds_until_the_lane_ahead_crosses_over():
-    old, new = _locks(SHORT, pid=_as_driven()), _locks(SHORT)
+    old, new = _locks(SHORT, pid=_as_driven()), _locks(SHORT, **ALONE)
     # at the fixed DT it arms one frame before the car did (955), as the window opens a frame earlier
     armed, let_go, crossed = (f - SHORT_FIRST for f in (954, 959, 967))
     assert old[armed - 1] == 0 and old[armed:let_go] == [-1] * 5 and old[let_go] == 0  # as driven
@@ -135,7 +138,7 @@ def test_the_second_left_holds_until_the_lane_ahead_crosses_over():
 def _hold(tail, pid=None, frames=30):
     """How long (s) a second left that arms 0.4 s after a real one lasts when ``tail`` is all it sees next."""
     rows = REAL_LEFT + _leg(0.36) + INSIDE
-    locks = _locks(rows + [tail] * frames, pid=pid)
+    locks = _locks(rows + [tail] * frames, pid=pid or _pid(**ALONE))
     start = next(i for i in range(len(REAL_LEFT) + 5, len(locks)) if locks[i] == -1)
     assert start <= len(rows)
     return next((i for i in range(start, len(locks)) if locks[i] == 0), len(locks)) - start

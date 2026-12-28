@@ -289,10 +289,23 @@ PINK_LIVE_PID = {**SHEET_LIVE_PID,
                  # the sheet at the lobe. The car came out of the first left near the left border, which shifts
                  # the far point right, so the second left locked late and ran wide to the lobe's inside. Of 83
                  # archived lobe passes 30 of the 54 with a late second left failed (others 9 of 29). The arming
-                 # test of a left 0.3-1.2 s after a real left now counts the inside offset like the release does.
+                 # test of a left soon after a real left (up to 1.2 s) now counts the inside offset like the release does.
                  # Runs 15-43-16 / 15-44-14: such a lock let go after 0.07-0.13 s, as a lock within 0.5 s of the
                  # last one had no minimum; it is a new turn now (minimum lock and hold above apply).
-                 "corner_lock_arm_inside": 0.33, "corner_lock_arm_from_s": 0.3, "corner_lock_arm_to_s": 1.2,
+                 # Dec 28, run 15-59-26 (synced top-down clip): 0 of 4 lobes with all of the above working. The
+                 # second left still ended with the lane 0.47-0.68 left of the car, and from the lobe's inside
+                 # the car's full-lock circle does not fit on the sheet. Of 95 archived lobe passes 13 of the 14
+                 # let go at <= -0.6 failed (at >= -0.4: 12 of 51). So the second left now arms from 0.12 s after
+                 # the first on a lean of 0.3, and holds up to 1.0 s until the near offset is back above -0.3,
+                 # also past the release at +0.10 (which stays for every other left).
+                 # Same run: in the finger (frame 659) and the lobe (822) a doubtful sighting (confidence 0.75)
+                 # ended the right lock and the car went straight off. Below 0.8 a sighting no longer ends a
+                 # right lock, up to 2 s at full lock; a lane not found still stops the car after 0.4 s.
+                 # On a lap model calibrated on this run, failed lobes went from 64 of 79 to 43 of 93; not yet
+                 # driven on the track.
+                 "corner_lock_arm_inside": 0.33, "corner_lock_arm_from_s": 0.12, "corner_lock_arm_to_s": 1.2,
+                 "corner_lock_arm_level": 0.3, "corner_lock_second_inside": 0.3, "corner_lock_second_s": 1.0,
+                 "corner_lock_sure": 0.8,
                  "turn_throttle_cut": 3, "turn_throttle_cut_max_s": 3.0}
 # White sheet, black lines (Dec 2026): its tape lines and corners are drawn like the pink sheet's (both
 # tighter than the car's full-lock circle), so --track-theme light - and auto once it reads a white sheet,
