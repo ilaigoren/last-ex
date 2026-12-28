@@ -270,8 +270,14 @@ PINK_LIVE_PID = {**SHEET_LIVE_PID,
                  # Dec 28: no outside setup - straights steer to the dashed center line. The bias
                  # (0.15, and 0.25 tried) held the car off-center (+0.17..+0.21 on straights) and its
                  # swing back put the lobe entry on the inside, the entries that fail most (6 of 11;
-                 # center 5 of 38). setup_dir stays 1 only as the hairpin hold's side (right turns).
+                 # center 5 of 38). setup_dir stays 1 only as the side of the hairpins (right turns), for
+                 # the hairpin hold and the early release below.
                  "setup_dir": 1, "setup_bias": 0.0,
+                 # Dec 28: a LEFT lock's 0.48 s minimum ends once the lane ahead points 0.10 to the right.
+                 # In run 13-27-51 it held full left before the lobe until +0.28 and the car over-rotated;
+                 # archived passes held past +0.10 made the lobe 1 time in 9 (others 63 of 106). Replayed on
+                 # 50 archived runs it ends 21 of 358 left locks ~0.1 s earlier and no right lock.
+                 "corner_lock_cross_release": 0.10,
                  "turn_throttle_cut": 3, "turn_throttle_cut_max_s": 3.0}
 # White sheet, black lines (Dec 2026): its tape lines and corners are drawn like the pink sheet's (both
 # tighter than the car's full-lock circle), so --track-theme light - and auto once it reads a white sheet,

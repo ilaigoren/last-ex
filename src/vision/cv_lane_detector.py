@@ -274,6 +274,12 @@ class LaneDetectorConfig:
     # dashes are long for the dash model (1.0x its length, median; light's 0.6-0.75x), so a cut
     # border tip passes as one. Off for light / dark: their behaviour stays exactly as it was.
     color_cut_blobs_not_dashes: bool = True
+    # Pink only: the lane does not hop over its own border from one frame to the next (_keeps_lane). A
+    # doubtful frame retries the trace from every dash-sized blob, and the best score could be a trace
+    # shifted one line over: at the lobe the left border became the center and the stop sign beside it
+    # the left border (run 2026-12-28_13-46-25 frame 238: center x 327 -> 145 px in one frame, offset
+    # +0.73 -> +0.06, the wheel steered off the sheet). Off for light / dark.
+    color_keep_lane: bool = True
 
     # ---- light theme: three-line corridor tracker (src/vision/corridor_tracker.py). Off = the
     # dash-only light detector above (kept for comparison / regression).
@@ -772,7 +778,33 @@ class CVLaneDetector(LaneDetector):
         for x in seeds[:4]:
             tried.append(tracker.trace(rows.tolist(), crossings, [x] * len(rows)))
         good = [t for t in tried if self._corridor_ok(t, fresh=fresh)]
-        return max(good, key=Trace.score) if good else None
+        if not good:
+            return None
+        best = max(good, key=Trace.score)
+        if (not fresh and cfg.color_keep_lane and self._frame_theme == "pink"
+                and tried[0] in good and best is not tried[0] and self._keeps_lane(tried[0], best)):
+            return tried[0]
+        return best
+
+    def _keeps_lane(self, stay: Trace, hop: Trace) -> bool:
+        """Keep last frame's line (``stay``) although ``hop`` scored better: hop's center sits on or past
+        a border that stay still traces (>= 3/4 of its rows), stay sees the center dashes (>= 1/3 of
+        its rows) and hop does not (< 3 rows). A stay that is itself on the wrong line (its lines in
+        the wrong roles near the car, or no dashes) does not hold the lane back from recovering."""
+        rows = stay.rows
+        horizon = self._corridor.geometry.horizon_row
+        if (stay.n_dash_rows < len(rows) / 3.0 or hop.n_true_dash_rows >= 3
+                or stay.near_mismatches(horizon + 0.35 * (rows[0].row - horizon)) > 5):
+            return False
+        centers = {t.row: t.center for t in hop.rows}
+        for side, sign in (("left", -1), ("right", 1)):
+            border = [(t.row, getattr(t, side)) for t in rows if getattr(t, side) is not None]
+            if len(border) < 0.75 * len(rows):
+                continue
+            past = [(centers[r] - x) * sign for r, x in border[:8] if r in centers]  # nearest the car
+            if len(past) >= 3 and float(np.median(past)) >= -4.0:
+                return True
+        return False
 
     def _corridor_ok(self, trace: Trace, fresh: bool) -> bool:
         """Enough of a corridor? A fresh start needs real dashes (a white sheet with two black

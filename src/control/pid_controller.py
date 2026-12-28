@@ -145,6 +145,11 @@ class PIDConfig:
     # or two was a false one, e.g. armed by a one-frame jump of the trace). An S-bend (the lane ahead
     # leaning the other way, armed) still releases at once.
     corner_lock_min_s: float = 0.0
+    # Early release (0 = off; needs setup_dir): the minimum lock of a turn AWAY from setup_dir (pink: a
+    # left) ends at once when the lane ahead points this far to the other side (lookahead * direction <=
+    # -corner_lock_cross_release): the turn is done, holding on only over-rotates the car. Not toward
+    # setup_dir: in those hairpins the far point swings across for a few frames and comes back.
+    corner_lock_cross_release: float = 0.0
     # Hairpin hold (0 = off; needs setup_dir and the turn slow-down): the minimum lock goes on up to
     # corner_lock_hairpin_s for a lock toward setup_dir while the car is on its inside (near offset *
     # direction <= -corner_lock_hairpin_inside). Part-way round a hairpin the far point dips for a few
@@ -455,7 +460,8 @@ class PIDController(Controller):
         self._full_dir = full
         self._lock_frames += 1
         guarded = (d and self._lock_fresh and self._lock_frames > max(1, cfg.corner_lock_frames)
-                   and (self._full_time < cfg.corner_lock_min_s or self._hairpin_hold(d, offset)))
+                   and (self._full_time < cfg.corner_lock_min_s or self._hairpin_hold(d, offset))
+                   and not self._crossed(d, lookahead))
         if d and ((ahead < cfg.corner_lock_off and not guarded) or (armed and lead == -d)):
             self._release_age[d] = 0.0
             self._lock_dir = 0  # the lane ahead is straight again (or bends the other way)
@@ -475,6 +481,13 @@ class PIDController(Controller):
             if lead == self._spent_dir:
                 self._spent_dir = 0  # the lane leans in again: a new lock, so a new commit may follow
         return self._lock_dir
+
+    def _crossed(self, d: int, lookahead: float) -> bool:
+        """The minimum lock's early end (``corner_lock_cross_release``): in a turn away from setup_dir
+        the lane ahead already points to the other side."""
+        cfg = self.config
+        return (cfg.corner_lock_cross_release > 0.0 and cfg.setup_dir != 0 and d == -cfg.setup_dir
+                and lookahead * d <= -cfg.corner_lock_cross_release)
 
     def _hairpin_hold(self, d: int, offset: float) -> bool:
         """The minimum lock's extension (``corner_lock_hairpin_s``): a lock toward setup_dir, not yet
