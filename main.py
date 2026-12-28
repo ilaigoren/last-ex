@@ -278,6 +278,21 @@ PINK_LIVE_PID = {**SHEET_LIVE_PID,
                  # archived passes held past +0.10 made the lobe 1 time in 9 (others 63 of 106). Replayed on
                  # 50 archived runs it ends 21 of 358 left locks ~0.1 s earlier and no right lock.
                  "corner_lock_cross_release": 0.10,
+                 # Dec 28, run 15-07-45 (synced top-down clip): the second left before the lobe let go after
+                 # 0.50 s with the lane still left of the car (near -0.79, far -0.35), ~20 degrees short of the
+                 # leg; the car drifted to the lobe's inside and left the sheet at its exit. Now a LEFT lock goes
+                 # on, up to 0.75 s, while the near offset is >= 0.5 to the left (until the release above). Of
+                 # 76 archived lobe passes 25 of the 35 let go at <= -0.4 failed (others 14 of 41). Replayed on 58
+                 # runs it holds 17 left locks a median 3 frames longer and changes no right lock.
+                 "corner_lock_outside_s": 0.75, "corner_lock_outside": 0.5,
+                 # Dec 28, run 15-27-56 (synced top-down clip): with the hold above, all three tries still left
+                 # the sheet at the lobe. The car came out of the first left near the left border, which shifts
+                 # the far point right, so the second left locked late and ran wide to the lobe's inside. Of 83
+                 # archived lobe passes 30 of the 54 with a late second left failed (others 9 of 29). The arming
+                 # test of a left 0.3-1.2 s after a real left now counts the inside offset like the release does.
+                 # Runs 15-43-16 / 15-44-14: such a lock let go after 0.07-0.13 s, as a lock within 0.5 s of the
+                 # last one had no minimum; it is a new turn now (minimum lock and hold above apply).
+                 "corner_lock_arm_inside": 0.33, "corner_lock_arm_from_s": 0.3, "corner_lock_arm_to_s": 1.2,
                  "turn_throttle_cut": 3, "turn_throttle_cut_max_s": 3.0}
 # White sheet, black lines (Dec 2026): its tape lines and corners are drawn like the pink sheet's (both
 # tighter than the car's full-lock circle), so --track-theme light - and auto once it reads a white sheet,

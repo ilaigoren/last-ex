@@ -158,6 +158,23 @@ class PIDConfig:
     # later than corner_lock_hairpin_s when slowed down, but not always at full speed: off without the cut.
     corner_lock_hairpin_s: float = 0.0
     corner_lock_hairpin_inside: float = 0.3
+    # Outside hold (0 = off; needs setup_dir): the minimum lock of a turn AWAY from setup_dir (pink: a left)
+    # goes on up to corner_lock_outside_s at full lock while the lane is still far to that side (near
+    # offset * direction >= corner_lock_outside): the car ran wide and the turn is not finished, although
+    # the far point is already within corner_lock_off. corner_lock_cross_release still ends it at once.
+    corner_lock_outside_s: float = 0.0
+    corner_lock_outside: float = 0.5
+    # Second-turn arming (0 = off; needs setup_dir): for a turn AWAY from setup_dir (pink: a left) that follows
+    # another one, the arming test counts this share of an inside near offset as lean, like
+    # corner_lock_inside does for the release: a car that left the first turn on the inside of the second
+    # sees the far point shifted away from it, and the lock came late. Only from corner_lock_arm_from_s
+    # after any lock that way let go, until corner_lock_arm_to_s after one that was a real turn (held
+    # >= corner_lock_min_s), and only while the far point itself leans that way (>= corner_lock_cue).
+    # A lock that starts there with the car on the inside is a new turn (fresh) even within 0.5 s of the last
+    # release, so the minimum lock and the outside hold apply to it.
+    corner_lock_arm_inside: float = 0.0
+    corner_lock_arm_from_s: float = 0.3
+    corner_lock_arm_to_s: float = 1.2
     # Turn-signal plausibility (0 = off): no feed-forward, commit or hold toward a turn while the lane
     # itself lies the OTHER way - its near or far point at least turn_veto_side off-center on the other
     # side, or the lane ahead bending the other way ((lookahead - offset) * dir <= -turn_veto_bend) with
@@ -234,6 +251,8 @@ class PIDController(Controller):
         self._full_dir = 0
         self._full_time = 0.0
         self._release_age = {1: float("inf"), -1: float("inf")}  # seconds since a lock that way let go
+        self._turn_age = {1: float("inf"), -1: float("inf")}  # ... since one that was a real turn did
+        self._lock_time = 0.0  # seconds the current corner lock has been held
         self._setup_armed = False  # outside setup: waiting for the car to be back in from the outside,
         self._setup_age: Optional[float] = None  # then seconds since it started (None = not started)
         self._turn_time = 0.0  # turn slow-down: seconds the current corner has been locked
@@ -265,6 +284,7 @@ class PIDController(Controller):
                 # and put back). A lock kept to here held full lock on the straight it restarted on.
                 self._lock_dir = 0
                 self._setup_armed, self._setup_age = False, None  # ... and it may be put back anywhere
+                self._turn_age = {1: float("inf"), -1: float("inf")}
             if cfg.start_confirm_frames > 0 and (speed <= 0.0 or self._parked):
                 self._parked = True
                 speed = 0.0  # a parked car does not creep off on a lane it saw for one frame
@@ -446,24 +466,30 @@ class PIDController(Controller):
             if cfg.corner_lock_bend > 0.0 and (lookahead - offset) * d >= cfg.corner_lock_bend:
                 seen = True
             self._cue_age[d] = 0.0 if seen else self._cue_age[d] + dt
-        lead = (1 if lookahead > 0.0 else -1) if abs(lookahead) >= cfg.corner_lock_on else 0
+        for k in self._release_age:
+            self._release_age[k] += dt
+            self._turn_age[k] += dt
+        lean = self._arming_lean(lookahead, offset)
+        lead = (1 if lean > 0.0 else -1) if abs(lean) >= cfg.corner_lock_on else 0
         self._lead_frames = self._lead_frames + 1 if lead and lead == self._lead_dir else int(lead != 0)
         self._lead_dir = lead
         armed = (self._lead_frames >= max(1, cfg.corner_lock_frames)
                  and self._cue_age[lead] <= cfg.corner_lock_memory_s)
         d = self._lock_dir
         ahead = lookahead * d + cfg.corner_lock_inside * max(0.0, -offset * d)  # lane still to turn
-        for k in self._release_age:
-            self._release_age[k] += dt
+        self._lock_time += dt
         full = (1 if self._wheel > 0.0 else -1) if abs(self._wheel) >= 0.98 * WHEEL_LIMIT else 0
         self._full_time = self._full_time + dt if full and full == self._full_dir else 0.0
         self._full_dir = full
         self._lock_frames += 1
         guarded = (d and self._lock_fresh and self._lock_frames > max(1, cfg.corner_lock_frames)
-                   and (self._full_time < cfg.corner_lock_min_s or self._hairpin_hold(d, offset))
+                   and (self._full_time < cfg.corner_lock_min_s or self._hairpin_hold(d, offset)
+                        or self._outside_hold(d, offset))
                    and not self._crossed(d, lookahead))
         if d and ((ahead < cfg.corner_lock_off and not guarded) or (armed and lead == -d)):
             self._release_age[d] = 0.0
+            if self._lock_time >= cfg.corner_lock_min_s:
+                self._turn_age[d] = 0.0
             self._lock_dir = 0  # the lane ahead is straight again (or bends the other way)
             if cfg.setup_dir and d == cfg.setup_dir:
                 self._setup_armed = True  # a setup_dir turn is done: keep to its outside for the next one
@@ -474,13 +500,32 @@ class PIDController(Controller):
         if not self._lock_dir and armed:
             self._lock_dir = lead
             self._setup_armed, self._setup_age = False, None  # the next corner: the lock steers now
-            self._lock_fresh = self._release_age[lead] >= 0.5  # a re-arm at a corner's end is not
+            # a re-arm at a corner's end is not fresh, the second of two turns is
+            self._lock_fresh = self._release_age[lead] >= 0.5 or self._second_turn(lead, offset)
             if self._lock_fresh:
                 self._turn_time = 0.0  # a new corner: the turn slow-down's clock starts again
             self._lock_frames = 0
+            self._lock_time = 0.0
             if lead == self._spent_dir:
                 self._spent_dir = 0  # the lane leans in again: a new lock, so a new commit may follow
         return self._lock_dir
+
+    def _arming_lean(self, lookahead: float, offset: float) -> float:
+        """The far point as the arming test sees it: the lookahead, plus the share of an inside near
+        offset in the second of two turns away from setup_dir (``corner_lock_arm_inside``)."""
+        cfg = self.config
+        d = -cfg.setup_dir
+        if self._lock_dir or lookahead * d < cfg.corner_lock_cue or not self._second_turn(d, offset):
+            return lookahead
+        return lookahead - cfg.corner_lock_arm_inside * offset
+
+    def _second_turn(self, d: int, offset: float) -> bool:
+        """Whether a turn ``d`` starting now is the second of two away from setup_dir: in the window after a
+        real one (``corner_lock_arm_*``), the car on its inside."""
+        cfg = self.config
+        return (cfg.corner_lock_arm_inside > 0.0 and cfg.setup_dir != 0 and d == -cfg.setup_dir
+                and self._release_age[d] >= cfg.corner_lock_arm_from_s
+                and self._turn_age[d] <= cfg.corner_lock_arm_to_s and offset * d < 0.0)
 
     def _crossed(self, d: int, lookahead: float) -> bool:
         """The minimum lock's early end (``corner_lock_cross_release``): in a turn away from setup_dir
@@ -496,6 +541,14 @@ class PIDController(Controller):
         return (cfg.corner_lock_hairpin_s > 0.0 and cfg.turn_throttle_cut > 0 and d == cfg.setup_dir
                 and self._full_time < cfg.corner_lock_hairpin_s
                 and offset * d <= -cfg.corner_lock_hairpin_inside)
+
+    def _outside_hold(self, d: int, offset: float) -> bool:
+        """The minimum lock's extension (``corner_lock_outside_s``): a lock away from setup_dir, not yet
+        corner_lock_outside_s at full lock, the lane still far to the side the car turns to."""
+        cfg = self.config
+        return (cfg.corner_lock_outside_s > 0.0 and cfg.setup_dir != 0 and d == -cfg.setup_dir
+                and self._full_time < cfg.corner_lock_outside_s
+                and offset * d >= cfg.corner_lock_outside)
 
     def _track_speed(self, speed: float, dt: float) -> float:
         """Remember the speed sent (rise limit) and how long the car has been fast (entry coast)."""
