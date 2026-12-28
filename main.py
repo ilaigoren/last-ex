@@ -267,7 +267,11 @@ SHEET_LIVE_PID = {"corner_lock_on": 0.45, "corner_lock_off": 0.4, "corner_lock_f
 # turn right), and the turn slow-down with the hairpin hold that needs it is still being tried there.
 PINK_LIVE_PID = {**SHEET_LIVE_PID,
                  "corner_lock_hairpin_s": 0.7, "corner_lock_hairpin_inside": 0.3,
-                 "setup_dir": 1, "setup_bias": 0.15, "setup_ramp_s": 0.4,
+                 # Dec 28: no outside setup - straights steer to the dashed center line. The bias
+                 # (0.15, and 0.25 tried) held the car off-center (+0.17..+0.21 on straights) and its
+                 # swing back put the lobe entry on the inside, the entries that fail most (6 of 11;
+                 # center 5 of 38). setup_dir stays 1 only as the hairpin hold's side (right turns).
+                 "setup_dir": 1, "setup_bias": 0.0,
                  "turn_throttle_cut": 3, "turn_throttle_cut_max_s": 3.0}
 # White sheet, black lines (Dec 2026): its tape lines and corners are drawn like the pink sheet's (both
 # tighter than the car's full-lock circle), so --track-theme light - and auto once it reads a white sheet,

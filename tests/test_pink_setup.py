@@ -18,6 +18,9 @@ from src.models.data_models import DetectionResult
 
 DT = 0.04  # 25 fps live stream
 HOLD = {"turn_hold_s": 0.2, "turn_hold_exit": 0.15}  # the runs' --pid hold.json
+# The pink preset no longer uses the setup (Dec 28: straights on the center line); the mechanism is
+# tested here with the bias and ramp it was built and driven with.
+SETUP = {"setup_bias": 0.15, "setup_ramp_s": 0.4}
 
 # Frames 650-703, lap 2: the second right 90 (lock 654-673, index 4-23; the car leaves it far out, at
 # +0.6..+0.9), the straight to the finger (the old controller pulled the car across the center to
@@ -50,7 +53,7 @@ def _seen(offset, lookahead, curvature=0.0):
 
 
 def _pid(on=True, flip=1, **overrides):
-    cfg = dataclasses.replace(main.live_pid_base("pink"), **HOLD, **overrides)
+    cfg = dataclasses.replace(main.live_pid_base("pink"), **HOLD, **{**SETUP, **overrides})
     if not on:
         cfg = dataclasses.replace(cfg, setup_dir=0)
     elif flip == -1:
@@ -82,7 +85,7 @@ def test_the_setup_is_off_outside_the_pink_preset():
     assert PIDConfig().setup_dir == live_pid_config().setup_dir == 0
     assert PIDConfig().setup_bias == live_pid_config().setup_bias == 0.0
     pink = main.live_pid_base("pink")
-    assert pink.setup_dir == 1 and pink.setup_bias == pytest.approx(0.15)
+    assert pink.setup_dir == 1 and pink.setup_bias == 0.0  # no pull: straights on the center line
     for theme in ("dark", "auto", None):
         assert main.live_pid_base(theme) == live_pid_config()
     light = main.live_pid_base("light")  # the white sheet's preset: the corner lock, not this
@@ -166,7 +169,7 @@ def test_no_derivative_kick_when_it_starts():
     # once the car is back in (lane error <= setup_bias), some frames after the release.
     straightening = [(0.0, 0.38 - 0.01 * k, 0.0) for k in range(20)]
     (off, _), (on, _) = _both(RIGHT_CORNER + straightening, setup_ramp_s=0.0)
-    cfg = main.live_pid_base("pink")
+    cfg = dataclasses.replace(main.live_pid_base("pink"), **SETUP)
     p_step = cfg.kp * cfg.setup_bias * (1.0 + cfg.progressive_gain * cfg.setup_bias)
     extra = [b - a for a, b in zip(off[len(RIGHT_CORNER):], on[len(RIGHT_CORNER):])]
     assert extra[0] == 0.0 and min(extra) < -5.0          # it started after the release
