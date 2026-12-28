@@ -5,10 +5,16 @@ __pycache__/
 .venv/
 venv/
 
-# Large / generated files (videos are recreated by video-overlay / simulate / live)
+# Large / generated videos (recreated by video-overlay / simulate)...
 *.mp4
 *.avi
 all_code.txt
 
-# Run archive of live sessions (python main.py live / dashboard): recordings, phone clips, notes
-outputs/runs/
+# ...except the recorded evidence: every race (original + overlay + phone video + CSV) and the README videos
+!outputs/runs/**/*.mp4
+!docs/media/*.mp4
+outputs/runs/**/.cache/
+.*.uploading
+
+# Videos uploaded to the dashboard's replay page
+outputs/replays/

@@ -234,13 +234,17 @@ def test_markdown_summary_has_what_a_debugging_session_needs(tmp_path):
 
 
 # ------------------------------------------------------------------ .gitignore
-def test_gitignore_keeps_run_recordings_out_of_git():
+def test_gitignore_keeps_every_race_but_no_caches_or_uploads():
+    """The assignment asks for every race's videos and CSV, so they belong in git; temporary files do not."""
     if shutil.which("git") is None or archive.git_info(REPO)["commit"] is None:
         pytest.skip("git not available")
-    for path in ("outputs/runs/2026-12-15_14-30-00_pink_0x95/original.mp4",
-                 "outputs/runs/x/run_meta.json", "outputs/runs/x/phone_1.mp4", "outputs/runs/x/.cache/a.mp4"):
+    run = "outputs/runs/2026-12-15_14-30-00_pink_0x95/"
+    for path, ignored in ((run + "original.mp4", False), (run + "overlay.mp4", False), (run + "phone_1.mp4", False),
+                          (run + "log.csv", False), (run + "run_meta.json", False),
+                          (run + ".cache/a.mp4", True), (run + ".phone_1.mp4.uploading", True),
+                          ("outputs/replays/2026-12-28_10-00-00_replay/overlay.mp4", True), ("outputs/live/original.mp4", True)):
         out = subprocess.run(["git", "check-ignore", "-q", "--no-index", path], cwd=REPO)
-        assert out.returncode == 0, f"{path} is not ignored"
+        assert out.returncode == (0 if ignored else 1), f"{path}: ignored should be {ignored}"
     tracked = subprocess.run(["git", "ls-files", "outputs/video_1", "outputs/video_4", "outputs/benchmark"],
                              cwd=REPO, capture_output=True, text=True).stdout.split()
     assert "outputs/video_1/overlay.mp4" in tracked and "outputs/video_4/log.csv" in tracked

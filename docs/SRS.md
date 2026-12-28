@@ -9,7 +9,11 @@ clean laps in one minute. The minimum acceptance bar is **one full lap in under 
 The same software must also run on recorded FPV videos (offline evaluation) and in a built-in simulator
 (development, testing and benchmarking without the car).
 
-**Out of scope:** obstacle avoidance, other cars on track, mapping/localisation, and training of deep models.
+**In scope:** lane detection on the three kinds of track we were given (navy play-mat, white board, pink sheet), steering and speed
+control, a simulator, driving the real car over WiFi, recording and scoring every run, and replaying a user's own video.
+
+**Out of scope:** obstacle avoidance, other cars on track, mapping/localisation, training of deep models, and reversing by the
+autopilot.
 
 ## 2. Definitions
 | Term | Meaning |
@@ -19,6 +23,9 @@ The same software must also run on recorded FPV videos (offline evaluation) and 
 | Speed % | Throttle command, 0 (stop) … 100 (full forward). Negative values are not allowed |
 | Clean lap | A full lap during which the car's center never left the road |
 | Off-track event | The car's center moves from inside the road to outside it |
+| Theme | The colours of a track: `dark` (navy road), `light` (white board), `pink` (pink sheet) |
+| Corner lock | Holding full lock from the moment a corner is confirmed until the lane ahead is straight again |
+| Run | One recorded drive of the real car, with its own folder in `outputs/runs/` |
 | ROI | Region of interest: the lower part of the image where the road is |
 
 ## 3. Stakeholders and users
@@ -41,11 +48,16 @@ The same software must also run on recorded FPV videos (offline evaluation) and 
 | FR-11 | Simulate the car (kinematic model), the FPV camera, lap counting, lap times and off-track events on configurable tracks (presets, random seeds, JSON files). | `test_simulator.py` |
 | FR-12 | Benchmark: run N scenarios headless and report laps, clean laps, best lap, off-track events/time, lateral error, latency and smoothness. | `main.py benchmark`, `test_integration_loop.py` |
 | FR-13 | Tuning: search the controller parameters automatically in simulation and save them to JSON for reuse. | `main.py tune` |
-| FR-14 | Provide one CLI with the modes `video-overlay`, `simulate`, `live`, `benchmark`, `tune` and `calibrate`. | `README.md` quickstart |
+| FR-14 | Provide one CLI with the modes `video-overlay`, `simulate`, `live`, `benchmark`, `tune`, `calibrate` and `dashboard`. | `README.md`, `test_live_safety.py`, `test_replay_upload.py` |
 | FR-15 | Race-day calibration: tune the road HSV range and ROI with sliders on a video or the live stream, save it to JSON, and load it with `--vision-config`. | `test_vision_config_save_and_load`, `test_calibration_sliders_round_trip` |
-| FR-16 | Track colour themes: `dark` (navy road, white dashes), `light` (white road, black dashes) and `auto` (majority vote over the first frames that show a mat, then locked), selected with `--track-theme`; a calibrated JSON keeps its theme unless the flag overrides it. | `test_track_theme.py`, `test_auto_ignores_off_mat_frames_before_the_car_is_on_the_track` |
-| FR-17 | Live mode slows down for the curve ahead (far point off-center or bending away from the near one) before the car steers hard, coasts once for 0.2 s (`0x80`) when a sharp curve follows a fast straight, then drives continuously through the curve; the simulator defaults keep this off. | `test_live_precurve.py` |
+| FR-16 | Track colour themes: `dark` (navy road, white dashes), `light` (white road, black dashes), `pink` (pink sheet, thin lines) and `auto` (dark or light: majority vote over the first frames that show a mat, then locked), selected with `--track-theme`; a calibrated JSON keeps its theme unless the flag overrides it. | `test_track_theme.py`, `test_pink_track.py`, `test_auto_ignores_off_mat_frames_before_the_car_is_on_the_track` |
+| FR-17 | Live mode slows down for the curve ahead (far point off-center or bending away from the near one) before the car steers hard, then drives continuously through the curve; the simulator defaults keep this off. | `test_live_precurve.py` |
 | FR-18 | Cockpit (`--gui` on `simulate` and `live`, tkinter only): starts in MANUAL with the car stopped; AUTO / MANUAL / E-STOP; hold-to-drive keys and buttons with OS key auto-repeat handled; max / min throttle changed while driving (`0x80`–`0xFF`, min ≤ max); manual commands use the same actuator, byte clamp, inversion, trim, dead-man switch and recording; closing it always stops the car first. | `test_cockpit.py` |
+| FR-19 | On the white and pink tracks, whose corners can be tighter than the car's turning circle: hold full lock from a confirmed corner until the lane ahead is straight again, in both directions, through hairpins and S-bends. | `test_light_live.py`, `test_pink_corner_lock.py` and the other `test_pink_*.py` |
+| FR-20 | Archive every live run in its own folder: both videos, `log.csv`, `diagnostics.csv` and `run_meta.json` (command, settings, code version, summary). | `test_run_archive.py` |
+| FR-21 | Dashboard: a local web page to browse, compare and annotate runs, with video, charts and phone video in sync. | `test_dashboard_server.py` |
+| FR-22 | Video replay: the user uploads a video of their own with a button and gets the overlay, the CSV and the measurements; a file that is not a usable video is refused with a reason. | `test_replay_upload.py` |
+| FR-23 | Score real driving: count laps from a top-down video, and report detection, latency, throttle and frame synchronisation for every archived run. | `test_real_benchmark.py` |
 
 ## 5. Non-functional requirements
 | ID | Requirement | Target | Status |
@@ -57,7 +69,7 @@ The same software must also run on recorded FPV videos (offline evaluation) and 
 | NFR-4 Safety | Car stops on exit, error, lost lane (after timeout) and stream loss (dead-man switch after 0.5 s without a new command); the autopilot never reverses (reverse only by hand in the cockpit's MANUAL mode, mirrored below 0x80, never below 0x60, cancelled by AUTO / E-STOP / focus loss); stopping twice is harmless | — | FR-6, FR-8, `test_rc_stop_can_be_called_twice`, `test_manual_reverse.py` |
 | NFR-5 Simplicity (KISS) | Install with `pip install -r requirements.txt` (OpenCV, NumPy, imageio-ffmpeg, pytest); no GPU, no ML training data | ≤ 4 dependencies | 4 (imageio-ffmpeg optional) |
 | NFR-6 Modularity (OOP) | Every stage sits behind an abstract interface and is injected into the loop | 4 ABCs | implemented |
-| NFR-7 Testability | Headless automated tests cover every module | pytest | 334 tests (2 cockpit-window smoke tests need a display) |
+| NFR-7 Testability | Headless automated tests cover every module, including extreme situations | pytest | 714 tests (2 cockpit-window smoke tests need a display); see the [edge-case table](testing_and_benchmark.md#extreme-situations-and-edge-cases) |
 | NFR-8 Portability | Windows / macOS / Linux, Python ≥ 3.9 | — | developed on Windows, Python 3.13 |
 | NFR-9 Reproducibility | Simulator runs and noise are deterministic for a given seed | — | `test_noise_is_reproducible_and_bounded` |
 
@@ -69,15 +81,17 @@ The same software must also run on recorded FPV videos (offline evaluation) and 
 * **Files:** `.mp4` input; `.mp4` output as H.264 ≤ 960 px wide via `imageio-ffmpeg` (OpenCV `mp4v` fallback), `log.csv`, `benchmark.json/.csv`, `tuned_pid.json`.
 
 ## 7. Constraints and assumptions
-* The track is either a dark road with white markings (the course videos, `dark` theme) or a white road with
-  black markings (`videos/white_track.mp4`, `light` theme). Other colours need new HSV thresholds (`calibrate`).
+* The track is a dark road with white markings (the course videos, `dark` theme), a white board with black lines
+  (`light` theme) or a pink sheet with thin lines (`pink` theme). Other colours need new HSV thresholds (`calibrate`).
 * The camera faces forward with a roughly level horizon.
 * The car's exact steering direction and speed per throttle byte must be checked on the real car
   (`--invert-steering`, `--min-throttle` for the motor deadzone, `--max-throttle`).
 
 ## 8. Acceptance criteria
-1. `python -m pytest` passes.
-2. `python main.py benchmark`: every scenario completes ≥ 1 lap in < 60 s with 0 off-track events.
-3. `python main.py video-overlay` on each real video produces `original.mp4`, `overlay.mp4` and `log.csv`
-   with the same number of frames, and a mean latency below 40 ms.
-4. On race day: ≥ 1 clean lap in < 60 s with the real car.
+| # | Criterion | Status |
+|---|---|---|
+| 1 | `python -m pytest` passes | ✅ 714 tests |
+| 2 | `python main.py benchmark`: every scenario completes ≥ 1 lap in < 60 s with 0 off-track events | ✅ 10 / 10 |
+| 3 | `python main.py video-overlay` on each real video: `original.mp4`, `overlay.mp4` and `log.csv` with the same number of frames, mean latency below 40 ms | ✅ all four, 8–9 ms |
+| 4 | Real car: ≥ 1 full lap in < 60 s without leaving the track | ✅ on all three tracks; best 8.5 s, slowest 18.4 s ([framework results](framework_results.md)) |
+| 5 | Every real run is recorded with matching videos and CSV | ✅ 80 / 80 runs |

@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "run_id": "2026-12-15_13-24-21_imported",
+  "status": "imported",
+  "started_at": "2026-12-15T13:24:21+02:00",
+  "ended_at": "2026-12-15T13:24:52+02:00",
+  "duration_s": 30.92,
+  "command": null,
+  "argv": null,
+  "flags": {},
+  "resolved": {},
+  "git": null,
+  "video_fps": 24.725022999080036,
+  "files": [
+    "original.mp4",
+    "overlay.mp4",
+    "log.csv",
+    "diagnostics.csv"
+  ],
+  "summary": {
+    "source": "diagnostics.csv",
+    "frames": 775,
+    "auto_frames": 487,
+    "manual_frames": 288,
+    "duration_s": 30.92,
+    "auto_duration_s": 19.7,
+    "lane_found_pct": 75.2,
+    "lane_found_pct_all": 71.2,
+    "lost_lane_events": 2,
+    "lost_lane_frames": 118,
+    "stop_events": 2,
+    "full_lock_pct": 31.2,
+    "full_lock_events": 9,
+    "vision_ms_median": 4.45,
+    "vision_ms_p95": 8.1,
+    "pc_latency_ms_p95": 9.67,
+    "mean_speed_auto_pct": 37.2,
+    "steering_byte_center_seen": "0x75",
+    "throttle_byte_max_seen": "0x98"
+  },
+  "notes": "",
+  "tags": [],
+  "phone_videos": [],
+  "inferred": {
+    "steering_byte_center_seen": "0x75",
+    "throttle_byte_max_seen": "0x98",
+    "note": "imported from an unarchived outputs/live session: the command, flags and git commit of the recording are unknown"
+  },
+  "archive_dir": "outputs\\runs\\2026-12-15_13-24-21_imported",
+  "imported_from": "outputs\\live",
+  "imported_at": "2026-12-15T14:05:57+02:00"
+}

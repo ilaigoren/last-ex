@@ -12,6 +12,7 @@
     <h1>Run archive</h1>
     <span id="ffmpeg-state" class="muted small"></span>
     <div class="spacer"></div>
+    <button id="btn-upload" class="primary" title="Run the lane overlay on a video of your own">Upload video</button>
     <button id="btn-compare" disabled title="Tick two runs in the list">Compare (0/2)</button>
     <button id="btn-refresh" title="Reload the run list">Refresh</button>
   </header>
@@ -23,6 +24,11 @@
       <div><strong>Unarchived session</strong> in <code id="live-dir"></code><br><span id="live-when" class="muted small"></span></div>
       <div class="row"><button id="btn-live-view">View</button><button id="btn-live-import" class="primary">Import into archive</button></div>
     </div>
+    <section id="replays" hidden>
+      <h3>Video replays</h3>
+      <ul id="replay-list" class="run-list"></ul>
+      <h3>Live runs</h3>
+    </section>
     <div id="run-count" class="muted small"></div>
     <ul id="run-list" class="run-list"></ul>
   </aside>
@@ -32,6 +38,8 @@
       <h2>No run selected</h2>
       <p class="muted">Pick a run on the left. Live runs started with <code>python main.py live</code> are archived in
         <code id="runs-dir-label">outputs/runs</code> automatically.</p>
+      <p class="muted">Or try the lane detector on your own FPV clip.</p>
+      <button id="btn-upload-empty" class="primary">Upload video</button>
     </div>
 
     <section id="run-view" hidden>
@@ -145,6 +153,35 @@
   <div class="dialog-head"><h2>Compare runs</h2><button id="compare-close" aria-label="Close">Close</button></div>
   <div class="table-scroll"><table id="compare-table" class="compare"></table></div>
   <p class="small muted">Δ = B − A. “better / worse” only for KPIs with a clear direction.</p>
+</dialog>
+<dialog id="upload-dialog">
+  <div class="dialog-head"><h2>Upload a video to replay</h2><button id="upload-close" aria-label="Close">Close</button></div>
+  <p class="muted">The lane center, Wheel % and Speed % are drawn on your video and logged to a CSV. Everything stays on this
+    computer, and no car is involved.</p>
+  <label id="replay-drop" class="drop" for="replay-file">
+    <strong id="replay-name">Choose a video, or drop it here</strong>
+    <span class="small muted">MP4, MOV, M4V, WebM, MKV or AVI, filmed from the car's point of view</span>
+    <input type="file" id="replay-file" accept="video/*,.mov,.mkv,.m4v,.avi" class="visually-hidden">
+  </label>
+  <div class="form-row">
+    <label for="replay-theme">Track colour</label>
+    <select id="replay-theme">
+      <option value="auto">Detect automatically (navy or white)</option>
+      <option value="dark">Navy road, white dashes</option>
+      <option value="light">White sheet, black lines</option>
+      <option value="pink">Pink sheet, thin lines</option>
+    </select>
+  </div>
+  <div class="form-row">
+    <label for="replay-camera">Filmed by</label>
+    <select id="replay-camera">
+      <option value="course">Another camera (course videos)</option>
+      <option value="car">Our race car (live camera settings)</option>
+    </select>
+  </div>
+  <div id="replay-progress" class="upload" hidden><progress max="1" value="0"></progress><span class="small muted"></span></div>
+  <p id="replay-error" class="form-error" role="alert" hidden></p>
+  <div class="row"><span class="spacer"></span><button id="replay-start" class="primary" disabled>Upload and run</button></div>
 </dialog>
 <div id="toast" class="toast" hidden></div>
 <script src="/static/app.js"></script>

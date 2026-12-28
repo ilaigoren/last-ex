@@ -1,4 +1,6 @@
-# Results summary
+# Results summary: simulator, offline videos and the first real runs
+
+This is the detailed engineering log. The final race results of the real car are in [framework_results.md](framework_results.md).
 
 Measured on a Windows 11 laptop (CPU only, Python 3.13, OpenCV 5.1) with the default configuration
 (`LaneDetectorConfig()` and the tuned `PIDConfig()`). Reproduce with the commands shown for each section. The benchmark numbers match
@@ -60,10 +62,11 @@ means more laps. The derivative gain is what keeps faster driving stable.
 | `2026110811243200.mp4` → `outputs/video_1` | 893 | 25.02 | 98.5 % | 88.0 % | 8.6 / 13.3 ms | 60.4 fps | original.mp4, overlay.mp4, log.csv |
 | `2026110811251900.mp4` → `outputs/video_2` | 712 | 24.96 | 97.9 % | 89.6 % | 7.6 / 12.5 ms | 53.2 fps | ✓ |
 | `2026110811270800.mp4` → `outputs/video_3` | 736* | 24.81 | 98.5 % | 77.9 % | 7.9 / 12.3 ms | 55.6 fps | ✓ |
-| `white_track.mp4` → `outputs/video_4` (848×478, light theme) | 818 | 25.04 | 83.6 % | 83.6 % | 3.5 / 4.9 ms | 111.3 fps | ✓ |
+| `white_track.mp4` → `outputs/video_4` (848×478, light theme) | 818 | 25.04 | 88.9 % | – | 8.5 / 13.1 ms | – | ✓ |
 
 "On the dashes" = frames whose trace is anchored on at least two center-line dashes (white on videos 1–3, black on
-video 4). In the light theme a frame only counts as found when this holds, so both columns are equal.
+video 4). Video 4 was measured again with the final detector, which follows the two borders as well as the dashes, so this column no
+longer applies to it.
 
 \* The file header says 739 frames, but only 736 can be decoded (container quirk). All 736 are processed and logged.
 
@@ -112,12 +115,12 @@ edge lines, on a dark floor, with other black track lines beyond the edges. On t
 
 | Section (frames) | What happens | Lane found |
 |---|---|---|
-| 0–215 | straight | 98.6 % |
-| 216–380 | S-curve (the road runs sideways across the image) | 94.5 % |
-| 381–650 | straights and gentle curves | 99.3 % |
-| 651–694 | car turned away, looking across another part of the mat | 38.6 % |
+| 0–215 | straight | 100 % |
+| 216–380 | S-curve (the road runs sideways across the image) | 100 % |
+| 381–650 | straights and gentle curves | 100 % |
+| 651–694 | car turned away, looking across another part of the mat | 95.5 % |
 | 695–765 | **car lifted by hand** (walls, ceiling, boxes) | **0.0 %** |
-| 766–800 | a hand in front of the lens while the car is put back | 37.1 % |
+| 766–800 | a hand in front of the lens while the car is put back | 48.6 % |
 | 801–817 | back on the mat | 100 % |
 
 * **Hand-held section:** `overlay.mp4` shows LANE LOST with no line. In `log.csv` the controller holds its last steering at crawl
@@ -297,19 +300,19 @@ The PC's own share (frame arrived → UDP packet out) replayed at real speed: 8.
 median, up to 7–10 ms) now run off the control thread. A changed command leaves at once; unchanged commands are only
 repeated by the 20 Hz heartbeat (≤ 20 packets/s instead of ~45).
 
-## 7. Race day (real car), to be filled in
+## 7. Final races (28 December 2026)
 
-`python main.py live --track-theme light --min-throttle 0x__ --max-throttle 0x__ [--invert-steering] [--gui]`
+`python main.py live --gui --steer-center-byte 0x75 --steer-left-byte 0x2A --pid hold.json` plus:
 
-| Attempt | min / max throttle | Laps in 60 s | Clean laps | Best lap | Off-track | Notes |
-|---|---|---|---|---|---|---|
-| 1 | | | | | | |
-| 2 | | | | | | |
-| 3 | | | | | | |
+| Track | Theme and throttle | Full laps in 60 s | Best lap | Notes |
+|---|---|---|---|---|
+| White board | `--track-theme light --max-throttle 0x95` | 6 | 8.5 s | In the lane for the whole video |
+| Easy pink course | `--track-theme pink --max-throttle 0x95` | 4 | 10.8 s | Ran wide on lap 5 |
+| Hard pink course | `--track-theme pink --min-throttle 0x92 --max-throttle 0x93` | 3 | 17.0 s | Left the lane on lap 4, after 66 s |
 
-Recordings: `outputs/live/original.mp4`, `overlay.mp4`, `log.csv`.
+Videos, analysis and the full list of recordings: [framework_results.md](framework_results.md).
 
-## 8. Conclusions
+## 8. Conclusions from the simulator and the offline videos
 * A **classical CV pipeline** (HSV asphalt mask + scanline tracing + perspective width model) is accurate
   and fast enough for this task. It needs no training data and no GPU, and runs in ~8 ms per 1080p frame.
 * **Calibrating on real footage mattered.** The first simulator guessed a road ~3× too wide relative to the
@@ -320,9 +323,6 @@ Recordings: `outputs/live/original.mp4`, `overlay.mp4`, `log.csv`.
   The light theme needs stricter evidence (dashes and white coverage), because a white surface alone is ambiguous.
 * **Dependency injection** let one short loop drive a recorded video, the simulator and the real car. Every
   stage can be tested on its own.
-* **Remaining risks for race day:** fisheye distortion, motion blur at higher speed, WiFi latency, and the
-  unknown throttle-byte → speed curve. Mitigations: `--min-throttle` (default 0x94) maps every Speed > 0 % above the motor's
-  deadzone so curves do not stall, and `--max-throttle` (default 0x98) sets the straight-line speed; both are tuned step by step,
-  also while driving in the `--gui` cockpit
-  (hex bytes 0x80–0xFF with min ≤ max; lower values, which mean reverse, are refused); `--invert-steering` if needed;
-  the lost-lane stop, the stop-on-exit and the 0.5 s dead-man switch (frozen stream) are always active.
+* **The risks we expected for race day** were fisheye distortion, motion blur, WiFi delay and the unknown relation between throttle
+  byte and speed. Delay and the car's turning circle turned out to matter most; see the
+  [final conclusions](framework_results.md#7-conclusions).

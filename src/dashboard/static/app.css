@@ -213,3 +213,23 @@ table.compare tr.section td { font-weight: 600; color: var(--ink-2); padding-top
   border-radius: 8px; background: var(--ink); color: var(--page); font-size: 13px; max-width: 80vw;
 }
 .toast.error { background: var(--critical); color: #fff; }
+
+/* video replay: upload dialog + list */
+#replays { display: flex; flex-direction: column; gap: 8px; }
+#replays h3 { margin: 4px 0 0; }
+.run-card.pending { cursor: default; }
+.clip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.run-card > * { min-width: 0; }
+.small-btn { padding: 1px 8px; font-size: 12px; }
+#upload-dialog { width: min(520px, 94vw); }
+.drop {
+  display: flex; flex-direction: column; gap: 4px; align-items: center; text-align: center; padding: 28px 16px; margin: 12px 0;
+  border: 1px dashed var(--axis); border-radius: 8px; background: var(--surface-2); cursor: pointer; overflow-wrap: anywhere;
+}
+.drop:hover, .drop.over, .drop:focus-within { border-color: var(--accent); }
+.drop:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.form-row { display: grid; grid-template-columns: 110px 1fr; gap: 12px; align-items: center; margin: 8px 0; }
+.form-row select { width: 100%; max-width: none; }
+.form-error { color: var(--bad-text); margin: 8px 0; }
+#upload-dialog .row { margin-top: 12px; }

@@ -20,6 +20,7 @@ const S = {
   eventKinds: { lost_lane: true, stop: true, full_lock: true, manual: false },
   phone: null, phoneLocked: true, offsetTimer: null,
   dirtyNotes: false, loadToken: 0,
+  replays: [], replayFile: null, replayWaiting: null, replayTimer: null, replayXhr: null,
 };
 
 const EVENT_INFO = {
@@ -90,6 +91,7 @@ async function loadRuns() {
   renderTagFilter();
   renderRunList();
   updateCompareButton();
+  await loadReplays();
 }
 
 function renderLiveBanner(data) {
@@ -188,6 +190,90 @@ function updateCompareButton() {
   const b = $("#btn-compare");
   b.textContent = `Compare (${S.compare.length}/2)`;
   b.disabled = S.compare.length !== 2;
+}
+
+/* ------------------------------------------------------------------ video replay (uploads) */
+const REPLAY_STATUS = { queued: "waiting", running: "processing", error: "failed", interrupted: "interrupted" };
+
+async function loadReplays() {
+  S.replays = (await api("/api/replays")).replays;
+  renderReplays();
+  clearTimeout(S.replayTimer);
+  if (S.replays.some((r) => r.status === "queued" || r.status === "running")) S.replayTimer = setTimeout(pollReplays, 700);
+  const done = S.replays.find((r) => r.run_id === S.replayWaiting && REPLAY_STATUS[r.status] !== "waiting" && r.status !== "running");
+  if (!done) return;
+  S.replayWaiting = null;
+  if (done.status === "finished") { toast(`${done.original_name} is ready`); await selectRun(done.run_id); }
+  else toast(`${done.original_name} could not be processed: ${done.error || done.status}`, true);
+}
+function pollReplays() {
+  loadReplays().catch(() => { S.replayTimer = setTimeout(pollReplays, 3000); });
+}
+
+function replayCard(r) {
+  const ready = r.status === "finished", busy = r.status === "queued" || r.status === "running";
+  const s = r.summary || {};
+  const open = () => { if (ready) selectRun(r.run_id); };
+  return el("li", {
+    class: "run-card" + (S.runId === r.run_id ? " active" : "") + (ready ? "" : " pending"), "data-id": r.run_id,
+    tabindex: ready ? "0" : null, onclick: open, onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(); },
+  },
+    el("div", { class: "when clip-name", text: r.original_name, title: r.original_name }),
+    el("button", {
+      class: "small-btn", text: busy ? "Cancel" : "Delete", "aria-label": `${busy ? "Cancel" : "Delete"} ${r.original_name}`,
+      onclick: (e) => { e.stopPropagation(); deleteReplay(r, busy); },
+    }),
+    el("div", { class: "line" }, el("span", { text: `${r.theme || "auto"} track` }), el("span", { text: fmtDate(r.started_at) })),
+    ready ? el("div", { class: "line kpi-line" }, el("span", { text: `lane ${fmt(s.lane_found_pct)}%` }), el("span", { text: `${fmt(s.frames)} frames` })) : null,
+    busy ? el("div", { class: "line upload" }, el("progress", { max: "1", value: String(r.progress) }),
+      el("span", { text: r.status === "running" ? `${Math.round(r.progress * 100)} %` : "waiting" })) : null,
+    !ready && !busy ? el("div", { class: "line" }, el("span", { class: "badge bad", text: REPLAY_STATUS[r.status] || r.status }),
+      el("span", { text: r.error || "" })) : null);
+}
+function renderReplays() {
+  $("#replays").hidden = !S.replays.length;
+  $("#replay-list").replaceChildren(...S.replays.map(replayCard));
+}
+async function deleteReplay(r, busy) {
+  if (!busy && !confirm(`Delete the replay of ${r.original_name}? Its overlay and CSV are deleted too.`)) return;
+  try {
+    if (S.runId === r.run_id) {  // let go of the video files first: Windows cannot delete an open file
+      for (const v of [mainV(), phoneV()]) { v.pause(); v.removeAttribute("src"); v.load(); }
+      S.runId = null; S.tel = null; $("#run-view").hidden = true; $("#empty-state").hidden = false;
+      history.replaceState(null, "", location.pathname);
+    }
+    if (S.replayWaiting === r.run_id) S.replayWaiting = null;
+    await api(`/api/replays/${encodeURIComponent(r.run_id)}`, { method: "DELETE" });
+  } catch (e) { toast("Delete failed: " + e.message, true); }
+  await loadReplays();
+}
+
+function openUpload() { pickReplay(null); $("#upload-dialog").showModal(); }
+function replayError(text) { $("#replay-error").hidden = !text; $("#replay-error").textContent = text || ""; }
+function pickReplay(file) {
+  S.replayFile = file || null;
+  $("#replay-name").textContent = file ? `${file.name} (${(file.size / 1e6).toFixed(1)} MB)` : "Choose a video, or drop it here";
+  $("#replay-start").disabled = !file; replayError("");
+}
+function uploadReplay() {
+  const file = S.replayFile;
+  if (!file || S.replayXhr) return;
+  const box = $("#replay-progress"), bar = $("progress", box), label = $("span", box), xhr = S.replayXhr = new XMLHttpRequest();
+  const finish = (error) => { S.replayXhr = null; box.hidden = true; $("#replay-start").disabled = !S.replayFile; replayError(error); };
+  box.hidden = false; bar.value = 0; label.textContent = "uploading"; $("#replay-start").disabled = true; replayError("");
+  const query = new URLSearchParams({ name: file.name, theme: $("#replay-theme").value, camera: $("#replay-camera").value });
+  xhr.open("PUT", `/api/replays?${query}`);
+  xhr.setRequestHeader("X-Dashboard", "1"); xhr.setRequestHeader("Content-Type", "application/octet-stream");
+  xhr.upload.onprogress = (e) => { if (e.lengthComputable) { bar.value = e.loaded / e.total; label.textContent = `${Math.round(100 * e.loaded / e.total)} %`; } };
+  xhr.onload = () => {
+    let res = {}; try { res = JSON.parse(xhr.responseText); } catch (_) { /* not JSON */ }
+    if (xhr.status !== 201) return finish(res.error || `The upload failed (${xhr.status}).`);
+    finish(""); $("#upload-dialog").close();
+    S.replayWaiting = res.run_id; pollReplays();
+  };
+  xhr.onerror = () => finish("The upload failed: this file was refused, or the dashboard is no longer running.");
+  xhr.onabort = () => finish("");
+  xhr.send(file);
 }
 
 /* ------------------------------------------------------------------ compare */
@@ -800,6 +886,16 @@ function wire() {
   $("#btn-live-import").addEventListener("click", doImport);
   $("#btn-import-here").addEventListener("click", doImport);
   $("#btn-copy").addEventListener("click", copySummary);
+  for (const id of ["#btn-upload", "#btn-upload-empty"]) $(id).addEventListener("click", openUpload);
+  $("#upload-close").addEventListener("click", () => $("#upload-dialog").close());
+  $("#upload-dialog").addEventListener("close", () => { if (S.replayXhr) S.replayXhr.abort(); });
+  $("#replay-file").addEventListener("change", (e) => { if (e.target.files[0]) pickReplay(e.target.files[0]); e.target.value = ""; });
+  $("#replay-start").addEventListener("click", uploadReplay);
+  const drop = $("#replay-drop");
+  for (const t of ["dragover", "dragleave", "drop"]) drop.addEventListener(t, (e) => {
+    e.preventDefault(); drop.classList.toggle("over", t === "dragover");
+    if (t === "drop" && e.dataTransfer.files[0]) pickReplay(e.dataTransfer.files[0]);
+  });
   $("#btn-save").addEventListener("click", saveNotes);
   for (const id of ["#notes", "#tags-input"]) $(id).addEventListener("input", () => { S.dirtyNotes = true; $("#notes-state").textContent = "unsaved changes"; });
   $("#notes").addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); saveNotes(); } });
@@ -880,8 +976,9 @@ async function copySummary() {
   try { await loadRuns(); } catch (e) { toast("Could not reach the dashboard server: " + e.message, true); return; }
   const m = location.hash.match(/run=([^&]+)/);
   const wanted = m ? decodeURIComponent(m[1]) : null;
-  const first = wanted && (wanted === "_live" ? S.live : S.runs.find((r) => r.run_id === wanted)) ? wanted
+  const first = wanted && (wanted === "_live" ? S.live : [...S.runs, ...S.replays].find((r) => r.run_id === wanted)) ? wanted
     : (S.runs[0] ? S.runs[0].run_id : (S.live ? "_live" : null));
-  if (first) await selectRun(first);
+  if (location.hash === "#replay") openUpload();  // python main.py video-overlay (without --input)
+  else if (first) await selectRun(first);
   requestAnimationFrame(loop);
 })();

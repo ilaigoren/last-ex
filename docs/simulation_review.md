@@ -1,15 +1,29 @@
 # Simulation review: FPV RC-car simulators and our choice
 
+Items 3 and 4 of the assignment. We needed a simulator that shows what a camera on a 5 cm high toy car sees, runs on any student's
+laptop, and lets our own code drive.
+
 ## 1. Related simulators (short review)
 
 | Simulator | What it is | Strengths | Why we did not use it here |
 |---|---|---|---|
-| **Donkey Car simulator** (`gym-donkeycar`) | Unity-based simulator for DIY 1:16 RC cars, with a Gym-style Python API that streams camera frames | Very close to our use case (small camera car, lane following); popular for behaviour cloning and RL | Needs a separate Unity binary (download, GPU, sockets), and its tracks and camera do not look like our play-mat |
-| **AWS DeepRacer** | 1:18 car with a ROS/Gazebo simulator, trained with RL in the AWS cloud | End-to-end RL pipeline, large community | Cloud account and cost; the RL training loop is too heavy for a KISS course project |
-| **Duckietown** (`gym-duckietown`) | Python/OpenGL simulator of small robots following lanes on a mat-like city | Lane following on a "toy" road, domain randomisation | Different geometry and colours (yellow/white tape on black). Adapting it would cost more than writing our own |
-| **CARLA** | Unreal Engine full-size urban driving simulator | Photorealistic, sensors, traffic | Full-size cars, a heavy GPU requirement, very far from a 5 cm-high toy camera |
-| **AirSim** | Unreal-based car/drone simulator by Microsoft | Realistic physics and camera | No longer actively developed by Microsoft; heavy install |
-| **F1TENTH gym** | Lightweight 2D simulator for 1:10 racing cars | Fast, simple physics, good for control research | Simulates a LiDAR rather than a camera, so it cannot test vision |
+| **[Donkey Car simulator](https://github.com/tawnkramer/gym-donkeycar)** (`gym-donkeycar`) | Unity-based simulator for DIY 1:16 RC cars, with a Gym-style Python API that streams camera frames | Very close to our use case (small camera car, lane following); popular for behaviour cloning and RL | Needs a separate Unity binary (download, GPU, sockets), and its tracks and camera do not look like our play-mat |
+| **[AWS DeepRacer](https://aws.amazon.com/deepracer/)** | 1:18 car with a ROS/Gazebo simulator, trained with RL in the AWS cloud | End-to-end RL pipeline, large community | Cloud account and cost; the RL training loop is too heavy for a KISS course project |
+| **[Duckietown](https://github.com/duckietown/gym-duckietown)** (`gym-duckietown`) | Python/OpenGL simulator of small robots following lanes on a mat-like city | Lane following on a "toy" road, domain randomisation | Different geometry and colours (yellow/white tape on black). Adapting it would cost more than writing our own |
+| **[CARLA](https://carla.org)** | Unreal Engine full-size urban driving simulator | Photorealistic, sensors, traffic | Full-size cars, a heavy GPU requirement, very far from a 5 cm-high toy camera |
+| **[AirSim](https://github.com/microsoft/AirSim)** | Unreal-based car/drone simulator by Microsoft | Realistic physics and camera | No longer actively developed by Microsoft; heavy install |
+| **[F1TENTH gym](https://github.com/f1tenth/f1tenth_gym)** | Lightweight 2D simulator for 1:10 racing cars | Fast, simple physics, good for control research | Simulates a LiDAR rather than a camera, so it cannot test vision |
+
+How they compare on what this project needs:
+
+| | Camera view from the car | Toy-size mat | No graphics card or cloud | Easy to change the track |
+|---|---|---|---|---|
+| Donkey Car | ✅ | partly | ❌ | ❌ |
+| AWS DeepRacer | ✅ | partly | ❌ | partly |
+| Duckietown | ✅ | partly | partly | ✅ |
+| CARLA, AirSim | ✅ | ❌ | ❌ | ❌ |
+| F1TENTH gym | ❌ (LiDAR) | ❌ | ✅ | ✅ |
+| **Ours** | ✅ | ✅ | ✅ | ✅ |
 
 **Takeaway:** the related simulators are either heavy (game engines, GPUs, cloud) or simulate the
 wrong sensor or world. For a "need-to-work", KISS project we only need a camera view of a *flat* mat
@@ -51,5 +65,12 @@ The detector learns the road-width factor online, so small mismatches correct th
 * A flat, perfectly lit mat. The real mat has folds, glare and many side roads and intersections.
 * Car dynamics are kinematic (no wheel slip) and the throttle-byte → speed mapping is a guess.
 
-These are why the real videos are part of the verification (see `results_summary.md`) and why
+These are why the real videos are part of the verification (see [results_summary.md](results_summary.md)) and why
 live mode has a tunable throttle range (`--min-throttle` / `--max-throttle`).
+
+After the first real runs we measured the missing effects (reaction delay, steering that pulls to one side, a motor that stalls
+under load) and added them around the simulator: `python -m src.engine.real_car_check` races a controller with them switched on.
+The board tracks used in the final races, with corners tighter than the car's turning circle, are not simulated. They were tuned on
+recordings of the real car ([how](testing_and_benchmark.md#12-on-the-real-car-record-replay-fix-drive-again)).
+
+How the control loop drives this simulator: [control_loop.md](control_loop.md).

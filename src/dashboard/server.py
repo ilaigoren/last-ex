@@ -15,6 +15,11 @@ unarchived ``outputs/live`` session, read-only until imported)::
     POST   /api/runs/<id>/phone/<file>            {"offset_s": 1.25, "label": "..."}
     DELETE /api/runs/<id>/phone/<file>            detach + delete
     POST   /api/import-live                       archive the unarchived outputs/live session
+    GET    /api/replays                           uploaded videos and the progress of their overlay jobs
+    PUT    /api/replays?name=<v.mp4>&theme=&camera=  upload a video (raw body) and run the overlay on it
+    DELETE /api/replays/<id>                      cancel + delete a replay
+
+A finished replay is read like a run: ``/api/runs/<id>/...`` also looks in ``outputs/replays``.
 
 Requests that change anything must carry ``X-Dashboard: 1`` (a web page elsewhere cannot send it
 without a CORS preflight, which this server never grants), and the ``Host`` header must name
@@ -26,6 +31,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import re
+import shutil
 import threading
 import webbrowser
 from http import HTTPStatus
@@ -35,6 +41,7 @@ from typing import Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from src.dashboard.media import MediaCache
+from src.dashboard.replays import REPLAYS_DIR, UPLOAD_DIR, ReplayJobs
 from src.runs import archive
 from src.runs.metrics import KPI_TABLE, compute_summary, detect_events, load_telemetry, summarize
 from src.runs.report import markdown_summary
@@ -44,6 +51,7 @@ LIVE_ID = "_live"
 CHUNK = 256 * 1024
 MAX_UPLOAD_BYTES = 8 * 1024 ** 3
 MAX_JSON_BYTES = 1024 * 1024
+MAX_DRAIN_BYTES = 512 * 1024 ** 2
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "[::1]", "::1")
 
 
@@ -61,10 +69,11 @@ class DashboardApp:
     """Everything the handler needs; one per server."""
 
     def __init__(self, runs_dir: Path = archive.RUNS_DIR, live_dir: Path = archive.LIVE_DIR,
-                 media: Optional[MediaCache] = None) -> None:
+                 media: Optional[MediaCache] = None, replays_dir: Path = REPLAYS_DIR) -> None:
         self.runs_dir = Path(runs_dir)
         self.live_dir = Path(live_dir)
         self.media = media or MediaCache()
+        self.replays = ReplayJobs(replays_dir)
         self.import_lock = threading.Lock()
 
     # ------------------------------------------------------------------ runs
@@ -74,7 +83,7 @@ class DashboardApp:
             if archive.unarchived_live(self.live_dir, self.runs_dir) is None:
                 raise ApiError(404, "outputs/live has no unarchived session")
             return self.live_dir, True
-        path = archive.run_dir_for(run_id, self.runs_dir)
+        path = archive.run_dir_for(run_id, self.runs_dir) or archive.run_dir_for(run_id, self.replays.dir)
         if path is None:
             raise ApiError(404, f"no run '{run_id}'")
         return path, False
@@ -177,6 +186,9 @@ _ROUTES = [
     ("POST", re.compile(r"^/api/runs/([^/]+)/phone/([^/]+)$"), "post_phone"),
     ("DELETE", re.compile(r"^/api/runs/([^/]+)/phone/([^/]+)$"), "delete_phone"),
     ("POST", re.compile(r"^/api/import-live$"), "post_import_live"),
+    ("GET", re.compile(r"^/api/replays$"), "get_replays"),
+    ("PUT", re.compile(r"^/api/replays$"), "put_replay"),
+    ("DELETE", re.compile(r"^/api/replays/([^/]+)$"), "delete_replay"),
 ]
 _RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
@@ -257,9 +269,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return name in LOOPBACK_HOSTS
 
     def _drain_body(self) -> None:
-        """Unread request bodies would be parsed as the next request: drop the connection."""
-        if int(self.headers.get("Content-Length") or 0) > 0 and not getattr(self, "_body_read", False):
-            self.close_connection = True
+        """Read and drop an unread request body, then close the connection. Unread, it would be parsed as
+        the next request; and closing while the browser is still sending resets the connection, so a
+        refused upload would show "connection failed" instead of the reason."""
+        left = int(self.headers.get("Content-Length") or 0)
+        if left <= 0 or getattr(self, "_body_read", False):
+            return
+        self.close_connection = True
+        if left > MAX_DRAIN_BYTES:
+            return
+        try:
+            self.connection.settimeout(2.0)  # part of it may have been read already: never wait for more
+            while left > 0 and (chunk := self.rfile.read1(min(CHUNK, left))):
+                left -= len(chunk)
+        except OSError:
+            pass
 
     # ------------------------------------------------------------------ responses
     def _send(self, status: int, body: bytes, content_type: str, extra: Optional[dict] = None) -> None:
@@ -372,9 +396,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         meta = archive.update_user_fields(path, notes=body.get("notes"), tags=body.get("tags"))
         self._json({"notes": meta["notes"], "tags": meta["tags"]})
 
-    def put_phone(self, run_id: str) -> None:
-        path = self.app.writable(run_id)
-        original = (self.query.get("name") or [""])[0]
+    def _upload_length(self) -> int:
         length = self.headers.get("Content-Length")
         if length is None or not length.isdigit():
             raise ApiError(411, "Content-Length required")
@@ -383,9 +405,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             raise ApiError(400, "empty upload")
         if length > MAX_UPLOAD_BYTES:
             raise ApiError(413, "video larger than 8 GB")
-        filename = archive.next_phone_filename(path, original)  # ValueError on a bad extension
-        target = path / filename
-        tmp = path / f".{filename}.uploading"
+        return length
+
+    def _receive_file(self, target: Path, length: int) -> None:
+        """The request body into ``target``; nothing is left behind if the upload breaks off."""
+        tmp = target.with_name(f".{target.name}.uploading")
         remaining = length
         try:
             with open(tmp, "wb") as f:
@@ -403,6 +427,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             except OSError:
                 pass
             raise
+
+    def put_phone(self, run_id: str) -> None:
+        path = self.app.writable(run_id)
+        original = (self.query.get("name") or [""])[0]
+        length = self._upload_length()
+        filename = archive.next_phone_filename(path, original)  # ValueError on a bad extension
+        self._receive_file(path / filename, length)
         entry = archive.attach_phone_video(path, filename, original or filename)
         self._json(entry, 201)
 
@@ -425,6 +456,34 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._json({"run_id": run_id}, 201)
 
 
+    # ------------------------------------------------------------------ API: video replay
+    def get_replays(self) -> None:
+        self._json({"replays": self.app.replays.list()})
+
+    def put_replay(self) -> None:
+        jobs = self.app.replays
+        name, theme, camera = ((self.query.get(k) or [default])[0]
+                               for k, default in (("name", ""), ("theme", "auto"), ("camera", "course")))
+        ext = jobs.check(name, theme, camera)  # ValueError -> 400
+        length = self._upload_length()
+        folder = jobs.new_folder()
+        try:
+            upload = folder / UPLOAD_DIR / f"upload{ext}"
+            self._receive_file(upload, length)
+            probe = self.app.media.probe(upload)
+            if not probe.codec or not probe.width:
+                raise ApiError(400, f"{name} is not a video this computer can read")
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        frames = round(probe.duration_s * probe.fps) if probe.duration_s and probe.fps else None
+        self._json(jobs.start(folder, upload, name, theme, camera, frames), 201)
+
+    def delete_replay(self, run_id: str) -> None:
+        self.app.replays.delete(run_id)  # KeyError -> 404
+        self._json({"deleted": run_id})
+
+
 class DashboardServer(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -436,15 +495,17 @@ class DashboardServer(ThreadingHTTPServer):
 
 def make_server(host: str = "127.0.0.1", port: int = 8000, runs_dir: Path = archive.RUNS_DIR,
                 live_dir: Path = archive.LIVE_DIR, media: Optional[MediaCache] = None,
-                verbose: bool = False) -> DashboardServer:
-    return DashboardServer((host, port), DashboardApp(runs_dir, live_dir, media), verbose=verbose)
+                verbose: bool = False, replays_dir: Path = REPLAYS_DIR) -> DashboardServer:
+    return DashboardServer((host, port), DashboardApp(runs_dir, live_dir, media, replays_dir), verbose=verbose)
 
 
 def serve(host: str = "127.0.0.1", port: int = 8000, runs_dir: Path = archive.RUNS_DIR,
-          live_dir: Path = archive.LIVE_DIR, open_browser: bool = False, verbose: bool = False) -> None:
-    server = make_server(host, port, runs_dir, live_dir, verbose=verbose)
+          live_dir: Path = archive.LIVE_DIR, open_browser: bool = False, verbose: bool = False,
+          replays_dir: Path = REPLAYS_DIR, page: str = "") -> None:
+    """``page``: "#replay" opens the browser on the upload dialog."""
+    server = make_server(host, port, runs_dir, live_dir, verbose=verbose, replays_dir=replays_dir)
     shown_host = "localhost" if host in ("127.0.0.1", "0.0.0.0", "::") else host
-    url = f"http://{shown_host}:{server.server_address[1]}/"
+    url = f"http://{shown_host}:{server.server_address[1]}/{page}"
     app = server.app
     count = len(archive.list_run_dirs(app.runs_dir))
     live = archive.unarchived_live(app.live_dir, app.runs_dir)

@@ -1,6 +1,7 @@
 """Autonomous FPV RC car - command line entry point.
 
     python main.py video-overlay --input videos/2026110811243200.mp4
+    python main.py video-overlay                        # no --input: a page with an "Upload video" button
     python main.py video-overlay --input outputs/live/original.mp4 --live-preset --track-theme light --out outputs/live_replay
     python main.py simulate --track oval --display
     python main.py simulate --track playmat --gui        # cockpit: AUTO / MANUAL / E-STOP, live throttle
@@ -383,6 +384,11 @@ class ReplayDiagnostics:
 
 
 def cmd_video_overlay(args: argparse.Namespace) -> None:
+    if not args.input:  # nothing to replay yet: the page where the user picks a video of their own
+        from src.dashboard.server import serve
+        print("no --input: opening the upload page - pick any FPV video there (offline, no car involved)")
+        serve(port=0, open_browser=True, page="#replay")
+        return
     # Load the configs first: a typo in --vision-config / --pid must not truncate an existing log.csv.
     live = getattr(args, "live_preset", False)
     detector = CVLaneDetector(load_vision(args, LaneDetectorConfig(**LIVE_CAMERA) if live else None))
@@ -392,7 +398,7 @@ def cmd_video_overlay(args: argparse.Namespace) -> None:
     if live and Path(out_dir).resolve() == Path(args.input).resolve().parent:
         raise SystemExit("error: --live-preset would overwrite the recorded run next to --input; pass --out")
     logger = DataLogger(out_dir, fps=source.get_fps(), video_scale=args.video_scale)
-    diagnostics = ReplayDiagnostics(Path(out_dir) / "diagnostics.csv") if live else None
+    diagnostics = ReplayDiagnostics(Path(out_dir) / "diagnostics.csv") if live or args.diagnostics else None
     loop = AutonomousLoop(source, detector, controller, MockActuator(),
                           OverlayRenderer(), logger, display=args.display, on_frame=diagnostics)
     if diagnostics is not None:
@@ -674,7 +680,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="mode", required=True)
 
     v = sub.add_parser("video-overlay", help="run the pipeline on a recorded FPV video")
-    v.add_argument("--input", required=True, help="path to an .mp4 file")
+    v.add_argument("--input", help="path to a video file; without it a local page opens with an 'Upload video' button")
     v.add_argument("--out", help="output folder (default outputs/<video name>)")
     v.add_argument("--max-frames", type=int)
     v.add_argument("--video-scale", type=float, default=1.0, help="scale saved videos, e.g. 0.5")
@@ -687,6 +693,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="replay a recorded live run (e.g. outputs/live/original.mp4) with the real car's camera "
                         "and controller settings ('live' mode) and also write diagnostics.csv; needs --out "
                         "when the default folder would be the run's own")
+    v.add_argument("--diagnostics", action="store_true",
+                   help="also write diagnostics.csv (lane found, offsets, timings per frame) without --live-preset")
     v.set_defaults(func=cmd_video_overlay)
 
     s = sub.add_parser("simulate", help="drive the simulated car")
