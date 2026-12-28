@@ -12,6 +12,7 @@ Custom tracks:      ``Track.from_json("my_track.json")`` with
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -31,6 +32,21 @@ def hsv_to_bgr(hsv: Tuple[int, int, int]) -> Tuple[int, int, int]:
     pixel = np.uint8([[hsv]])
     b, g, r = cv2.cvtColor(pixel, cv2.COLOR_HSV2BGR)[0, 0]
     return int(b), int(g), int(r)
+
+
+@dataclass(frozen=True)
+class TrackColors:
+    """Colours (BGR) to paint a track in, instead of the real mat's (see ``simulation/palette.py``)."""
+
+    road: Tuple[int, int, int]
+    line: Tuple[int, int, int]    # edge lines, center dashes and the light half of the kerbs
+    ground: Tuple[int, int, int]  # around the road
+    patch: Tuple[int, int, int]   # the blobs scattered on the ground
+    kerb: Tuple[int, int, int]
+
+    @classmethod
+    def mat(cls) -> "TrackColors":
+        return cls(hsv_to_bgr(ROAD_HSV), WHITE_BGR, hsv_to_bgr(SAND_HSV), hsv_to_bgr(GRASS_HSV), KERB_RED_BGR)
 
 
 class Track:
@@ -103,22 +119,25 @@ class Track:
         return float(dtheta[sharp & (k > 0)].sum()), float(-dtheta[sharp & (k < 0)].sum())
 
     # --------------------------------------------------------------- rendering
-    def texture(self, px_per_m: float = 1000.0) -> Tuple[np.ndarray, float, Tuple[float, float]]:
-        """Top-down picture of the mat. Returns (image, px_per_m, (x_min, y_max))."""
-        if self._texture is not None and self._texture[1] == px_per_m:
+    def texture(self, px_per_m: float = 1000.0,
+                colors: Optional[TrackColors] = None) -> Tuple[np.ndarray, float, Tuple[float, float]]:
+        """Top-down picture of the mat. Returns (image, px_per_m, (x_min, y_max)).
+
+        ``colors``: paint it in other colours (a new picture each time; only the mat's own is kept)."""
+        if colors is None and self._texture is not None and self._texture[1] == px_per_m:
             return self._texture
+        c = colors or TrackColors.mat()
         margin = self.road_width + 0.3
         x_min, y_min = self.points.min(axis=0) - margin
         x_max, y_max = self.points.max(axis=0) + margin
         w = int((x_max - x_min) * px_per_m)
         h = int((y_max - y_min) * px_per_m)
         rng = np.random.default_rng(7)
-        img = np.full((h, w, 3), hsv_to_bgr(SAND_HSV), np.uint8)
-        grass = hsv_to_bgr(GRASS_HSV)
+        img = np.full((h, w, 3), c.ground, np.uint8)
         for _ in range(int(w * h / (px_per_m ** 2) * 25)):  # scattered grass blobs (distractors)
             cx, cy = int(rng.uniform(0, w)), int(rng.uniform(0, h))
             r = int(rng.uniform(0.02, 0.07) * px_per_m)
-            cv2.circle(img, (cx, cy), r, grass, -1, cv2.LINE_AA)
+            cv2.circle(img, (cx, cy), r, c.patch, -1, cv2.LINE_AA)
 
         def to_px(pts: np.ndarray) -> np.ndarray:
             return np.column_stack([(pts[:, 0] - x_min) * px_per_m, (y_max - pts[:, 1]) * px_per_m])
@@ -126,27 +145,30 @@ class Track:
         center = to_px(self.points).astype(np.int32)
         line = max(2, int(0.006 * px_per_m))  # ~6 mm wide markings
         road_px = int(self.road_width * px_per_m)
-        cv2.polylines(img, [center], True, WHITE_BGR, road_px + 2 * line, cv2.LINE_AA)  # edge lines
-        cv2.polylines(img, [center], True, hsv_to_bgr(ROAD_HSV), road_px, cv2.LINE_AA)  # asphalt
+        cv2.polylines(img, [center], True, c.line, road_px + 2 * line, cv2.LINE_AA)  # edge lines
+        cv2.polylines(img, [center], True, c.road, road_px, cv2.LINE_AA)  # asphalt
         # fine speckle like the real mat's fabric texture
         road_mask = np.zeros((h, w), np.uint8)
         cv2.polylines(road_mask, [center], True, 255, road_px, cv2.LINE_AA)
         noise = rng.normal(0, 6, (h, w, 1))
         img = np.where(road_mask[..., None] > 0, np.clip(img + noise, 0, 255), img).astype(np.uint8)
         if self.kerbs:
-            self._draw_kerbs(img, to_px, line, px_per_m)
+            if c.kerb != c.ground:  # a kerb in the ground's colour: a track without kerbs
+                self._draw_kerbs(img, to_px, line, px_per_m, c)
         # dashed white center line: 3 cm dash, 3 cm gap
         dash_pts = max(1, int(0.03 / (self.length / len(self.points))))
         for start in range(0, len(center), 2 * dash_pts):
             seg = center[start:start + dash_pts]
             if len(seg) > 1:
-                cv2.polylines(img, [seg], False, WHITE_BGR, line, cv2.LINE_AA)
-        self._texture = (img, px_per_m, (float(x_min), float(y_max)))
-        return self._texture
+                cv2.polylines(img, [seg], False, c.line, line, cv2.LINE_AA)
+        picture = (img, px_per_m, (float(x_min), float(y_max)))
+        if colors is None:
+            self._texture = picture
+        return picture
 
-    def _draw_kerbs(self, img: np.ndarray, to_px, line_px: int, px_per_m: float,
+    def _draw_kerbs(self, img: np.ndarray, to_px, line_px: int, px_per_m: float, colors: TrackColors,
                     max_radius: float = 0.4, kerb_w: float = 0.015, block: float = 0.02) -> None:
-        """Alternating red/white blocks just outside the edge line, on the outer side of sharp curves."""
+        """Alternating kerb / line coloured (red / white) blocks just outside the edge line, on the outer side of sharp curves."""
         k = self.curvature()
         sharp = np.abs(k) >= 1.0 / max_radius
         # The outside of a left turn (+k) is to the right of the direction of travel, and vice versa.
@@ -158,7 +180,7 @@ class Track:
         block_idx = (self.s / block).astype(int)
         for i in np.flatnonzero(sharp & np.roll(sharp, -1)):
             j = (i + 1) % len(self.points)
-            color = KERB_RED_BGR if block_idx[i] % 2 == 0 else WHITE_BGR
+            color = colors.kerb if block_idx[i] % 2 == 0 else colors.line
             if np.hypot(*(kerb_pts[j] - kerb_pts[i])) < 3 * step * px_per_m:  # skip the wrap seam
                 cv2.line(img, tuple(np.round(kerb_pts[i]).astype(int)),
                          tuple(np.round(kerb_pts[j]).astype(int)), color, thickness, cv2.LINE_AA)

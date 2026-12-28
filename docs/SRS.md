@@ -58,6 +58,8 @@ autopilot.
 | FR-21 | Dashboard: a local web page to browse, compare and annotate runs, with video, charts and phone video in sync. | `test_dashboard_server.py` |
 | FR-22 | Video replay: the user uploads a video of their own with a button and gets the overlay, the CSV and the measurements; a file that is not a usable video is refused with a reason. | `test_replay_upload.py` |
 | FR-23 | Score real driving: count laps from a top-down video, and report detection, latency, throttle and frame synchronisation for every archived run. | `test_real_benchmark.py` |
+| FR-24 | One website for everything, usable without internet: drive the real car (automatic, manual, stop, speed), drive the simulator with selectable colours, watch the overlay being drawn on an uploaded video, and review the runs. The driving code is the one `live` uses. | `test_web_sessions.py`, `test_palette.py` |
+| FR-25 | Driving from the website fails safe: a page that closes or stops answering stops the car, and so does the end of the web server. | `test_web_sessions.py` |
 
 ## 5. Non-functional requirements
 | ID | Requirement | Target | Status |
@@ -69,7 +71,7 @@ autopilot.
 | NFR-4 Safety | Car stops on exit, error, lost lane (after timeout) and stream loss (dead-man switch after 0.5 s without a new command); the autopilot never reverses (reverse only by hand in the cockpit's MANUAL mode, mirrored below 0x80, never below 0x60, cancelled by AUTO / E-STOP / focus loss); stopping twice is harmless | — | FR-6, FR-8, `test_rc_stop_can_be_called_twice`, `test_manual_reverse.py` |
 | NFR-5 Simplicity (KISS) | Install with `pip install -r requirements.txt` (OpenCV, NumPy, imageio-ffmpeg, pytest); no GPU, no ML training data | ≤ 4 dependencies | 4 (imageio-ffmpeg optional) |
 | NFR-6 Modularity (OOP) | Every stage sits behind an abstract interface and is injected into the loop | 4 ABCs | implemented |
-| NFR-7 Testability | Headless automated tests cover every module, including extreme situations | pytest | 714 tests (2 cockpit-window smoke tests need a display); see the [edge-case table](testing_and_benchmark.md#extreme-situations-and-edge-cases) |
+| NFR-7 Testability | Headless automated tests cover every module, including extreme situations | pytest | 733 tests (2 cockpit-window smoke tests need a display); see the [edge-case table](testing_and_benchmark.md#extreme-situations-and-edge-cases) |
 | NFR-8 Portability | Windows / macOS / Linux, Python ≥ 3.9 | — | developed on Windows, Python 3.13 |
 | NFR-9 Reproducibility | Simulator runs and noise are deterministic for a given seed | — | `test_noise_is_reproducible_and_bounded` |
 
@@ -90,7 +92,7 @@ autopilot.
 ## 8. Acceptance criteria
 | # | Criterion | Status |
 |---|---|---|
-| 1 | `python -m pytest` passes | ✅ 714 tests |
+| 1 | `python -m pytest` passes | ✅ 733 tests |
 | 2 | `python main.py benchmark`: every scenario completes ≥ 1 lap in < 60 s with 0 off-track events | ✅ 10 / 10 |
 | 3 | `python main.py video-overlay` on each real video: `original.mp4`, `overlay.mp4` and `log.csv` with the same number of frames, mean latency below 40 ms | ✅ all four, 8–9 ms |
 | 4 | Real car: ≥ 1 full lap in < 60 s without leaving the track | ✅ on all three tracks; best 8.5 s, slowest 18.4 s ([framework results](framework_results.md)) |

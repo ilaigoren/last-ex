@@ -16,5 +16,5 @@ all_code.txt
 outputs/runs/**/.cache/
 .*.uploading
 
-# Videos uploaded to the dashboard's replay page
+# The website's uploaded videos and recorded simulator drives
 outputs/replays/

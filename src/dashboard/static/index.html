@@ -3,187 +3,205 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Run dashboard</title>
+<title>Race control</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-<div id="app">
-  <header class="topbar">
-    <h1>Run archive</h1>
-    <span id="ffmpeg-state" class="muted small"></span>
-    <div class="spacer"></div>
-    <button id="btn-upload" class="primary" title="Run the lane overlay on a video of your own">Upload video</button>
-    <button id="btn-compare" disabled title="Tick two runs in the list">Compare (0/2)</button>
-    <button id="btn-refresh" title="Reload the run list">Refresh</button>
-  </header>
+<header class="top">
+  <a class="brand" href="#/car">Race control</a>
+  <nav id="nav" aria-label="Pages">
+    <a href="#/car" data-page="car">Real car</a>
+    <a href="#/sim" data-page="sim">Simulator</a>
+    <a href="#/overlay" data-page="overlay">Video overlay</a>
+    <a href="#/runs" data-page="runs">Runs</a>
+  </nav>
+  <div id="live-bar" class="live-bar" hidden>
+    <a id="live-open" href="#/car"><span id="live-text"></span></a>
+    <button id="live-stop" class="estop small">Stop</button>
+  </div>
+  <span id="offline" class="offline" role="alert" hidden>Lost the driving program. The car stops by itself. Reconnecting.</span>
+</header>
+<div id="road" class="road" aria-hidden="true"></div>
 
-  <aside class="sidebar">
-    <input id="search" type="search" placeholder="Search id, notes, tags, flags, commit" aria-label="Search runs">
-    <div id="tag-filter" class="chips" aria-label="Filter by tag"></div>
-    <div id="live-banner" class="banner" hidden>
-      <div><strong>Unarchived session</strong> in <code id="live-dir"></code><br><span id="live-when" class="muted small"></span></div>
-      <div class="row"><button id="btn-live-view">View</button><button id="btn-live-import" class="primary">Import into archive</button></div>
+<main>
+<!-- ================================================================ real car -->
+<section id="page-car" class="page" hidden>
+  <div id="car-busy" class="notice" hidden><div><b>The simulator is running</b><span>The car needs the whole computer. End the simulator session to drive it.</span></div><button id="car-end-sim">End simulator session</button></div>
+  <div id="car-setup">
+    <div id="car-last" class="notice" hidden></div>
+    <div class="run-panel column">
+      <h1>Drive the car</h1>
+      <div class="panel">
+        <div id="car-wifi" class="wifi"></div>
+        <div class="track-colour"><span>Track</span><div class="seg" id="car-theme" role="group" aria-label="Track colour"><button data-theme="pink" aria-pressed="true">Pink</button><button data-theme="light" aria-pressed="false">White</button></div></div>
+        <div id="car-speed" class="speeds"></div>
+        <label class="check"><input type="checkbox" id="car-record" checked> Record this run</label>
+        <p id="car-error" class="form-error" role="alert" hidden></p>
+        <button id="car-start" class="primary big">Connect to the car</button>
+        <p class="muted">The car stands still until you choose Automatic or press a drive key. You can change the speed while it drives.</p>
+      </div>
+      <details class="checks"><summary>Check without driving</summary>
+        <div class="checks-grid">
+          <div class="column"><h2>Rehearse</h2>
+            <p>Drive with the camera picture of an earlier run. Nothing is sent to the car and nothing is recorded.</p>
+            <select id="car-rehearse-with" aria-label="Earlier run"></select>
+            <button id="car-rehearse">Start rehearsal</button></div>
+          <div class="column"><h2>Test the hardware</h2>
+            <p><b>Lift the wheels off the ground first.</b> For five seconds the car steers left and right and rolls forward gently.</p>
+            <button id="car-test">Run self-test</button></div>
+        </div>
+      </details>
     </div>
-    <section id="replays" hidden>
-      <h3>Video replays</h3>
-      <ul id="replay-list" class="run-list"></ul>
-      <h3>Live runs</h3>
-    </section>
-    <div id="run-count" class="muted small"></div>
+  </div>
+  <div id="car-testing" hidden>
+    <h1>Hardware self-test</h1>
+    <pre id="car-test-log"></pre>
+    <button id="car-test-stop" class="estop"><b>Stop</b><small>Space</small></button>
+  </div>
+  <div id="car-cockpit" hidden>
+    <div id="car-rehearsal" class="notice slim" hidden><div><b>Rehearsal</b><span>The picture is a recording, so steering does not change it. Nothing is sent to a car.</span></div></div>
+    <div id="car-view"></div>
+    <div class="panel under"><h2>Connection</h2><dl id="car-health" class="facts"></dl><code id="car-command" class="command"></code></div>
+  </div>
+</section>
+
+<!-- ================================================================ simulator -->
+<section id="page-sim" class="page" hidden>
+  <div id="sim-busy" class="notice" hidden><div><b>The real car is running</b><span>Only one of the two can drive at a time.</span></div><button id="sim-end-car">End car session</button></div>
+  <div id="sim-setup">
+    <div id="sim-last" class="notice" hidden></div>
+    <div class="split wide-left">
+      <div class="column">
+        <h1>Simulator</h1>
+        <div id="sim-big-map" class="big-map"></div>
+        <div id="sim-tracks" class="tracks"></div>
+      </div>
+      <div class="column side">
+        <div class="panel">
+          <div class="fields one">
+            <label class="field"><span>Camera</span><select id="sim-noise"><option value="0">Clean picture</option><option value="1">Noise and glare</option><option value="2">Heavy noise and glare</option></select></label>
+            <label class="field"><span>Length</span><select id="sim-duration"><option value="60">One race, 60 seconds</option><option value="600" selected>10 minutes</option><option value="3600">One hour</option></select></label>
+          </div>
+          <label class="check"><input type="checkbox" id="sim-record" checked> Record this drive</label>
+          <button id="sim-start" class="primary big">Start the simulator</button>
+        </div>
+        <div id="sim-colours-setup">
+          <div id="sim-colours" class="panel">
+            <h2>Colours</h2>
+            <div id="sim-palettes" class="palettes"></div>
+            <div id="sim-parts" class="parts"></div>
+            <label class="check"><input type="checkbox" id="sim-sees"> The car's camera sees these colours too</label>
+            <p class="muted">Off: the colours are for you, and Automatic always finds the lane. On: a test for the lane detector, which only knows the navy, white and pink tracks.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="sim-cockpit" hidden>
+    <div id="sim-view"></div>
+    <div class="under-grid">
+      <div class="panel"><h2>Track</h2><div id="sim-small-map" class="small-map"></div>
+        <div class="row"><button id="sim-restart">Back to the start line</button><button id="sim-pause">Pause</button></div></div>
+      <div class="panel"><h2>Race</h2><dl id="sim-race" class="facts"></dl></div>
+      <div id="sim-colours-live"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================ video overlay -->
+<section id="page-overlay" class="page" hidden>
+  <div class="split wide-left">
+    <div class="column">
+      <h1>Video overlay</h1>
+      <div id="ov-idle">
+        <label id="ov-drop" class="drop" for="ov-file"><b id="ov-name"></b><span id="ov-size" class="muted"></span>
+          <input type="file" id="ov-file" accept="video/*,.mov,.mkv,.m4v,.avi" class="visually-hidden"></label>
+        <div class="fields three">
+          <label class="field"><span>Track colour</span><select id="ov-theme"><option value="auto">Navy or white, decide from the video</option><option value="dark">Navy road, white dashes</option><option value="light">White board, black lines</option><option value="pink">Pink sheet, thin lines</option></select></label>
+          <label class="field"><span>Filmed by</span><select id="ov-camera"><option value="course">Another camera</option><option value="car">Our race car</option></select></label>
+          <label class="field"><span>Draw at</span><select id="ov-pace-start"><option value="1">The video's own speed</option><option value="0">Full computer speed</option></select></label>
+        </div>
+        <div id="ov-progress" class="upload" hidden><progress max="1" value="0"></progress><span class="muted"></span></div>
+        <p id="ov-error" class="form-error" role="alert" hidden></p>
+        <button id="ov-start" class="primary big" disabled>Upload and draw the lane</button>
+        <p class="muted">The video stays on this computer, and no car is involved.</p>
+      </div>
+      <div id="ov-live" hidden>
+        <div class="row spread"><b id="ov-title"></b><button id="ov-new">Upload another video</button></div>
+        <div id="ov-controls" class="row">
+          <button id="ov-pause">Pause</button>
+          <div class="seg" id="ov-paces" role="group" aria-label="Drawing speed"><button data-pace="0.25">¼×</button><button data-pace="0.5">½×</button><button data-pace="1">1×</button><button data-pace="2">2×</button><button data-pace="0">Full speed</button></div>
+          <progress id="ov-bar" max="1" value="0"></progress><span id="ov-count" class="muted num"></span>
+        </div>
+        <div id="ov-done" class="notice" hidden></div>
+        <div id="ov-screen" class="cockpit-main"></div>
+      </div>
+    </div>
+    <div class="column side"><h2>Your videos</h2><p id="ov-empty-list" class="muted">Uploaded videos appear here.</p><ul id="ov-list" class="jobs"></ul></div>
+  </div>
+</section>
+
+<!-- ================================================================ runs -->
+<section id="page-runs" class="page runs" hidden>
+  <aside class="run-side">
+    <div class="seg" id="run-kinds" role="group" aria-label="Kind of run"><button data-kind="car">Car <small></small></button><button data-kind="sim">Simulator <small></small></button><button data-kind="video">Overlay <small></small></button></div>
+    <input id="search" type="search" placeholder="Search date, notes, tags, settings" aria-label="Search runs">
+    <div id="tag-filter" class="chips" aria-label="Filter by tag"></div>
+    <div id="live-banner" class="notice stacked" hidden><div><b>A session is not archived</b><span><code id="live-dir"></code> <span id="live-when"></span></span></div>
+      <button id="btn-live-import">Import into the archive</button></div>
+    <button id="btn-compare" disabled></button>
+    <span id="run-count" class="muted"></span><span id="ffmpeg-state" class="muted"></span>
+    <p id="run-none" class="muted" hidden></p>
     <ul id="run-list" class="run-list"></ul>
   </aside>
-
-  <main id="main">
-    <div id="empty-state" class="empty">
-      <h2>No run selected</h2>
-      <p class="muted">Pick a run on the left. Live runs started with <code>python main.py live</code> are archived in
-        <code id="runs-dir-label">outputs/runs</code> automatically.</p>
-      <p class="muted">Or try the lane detector on your own FPV clip.</p>
-      <button id="btn-upload-empty" class="primary">Upload video</button>
-    </div>
-
-    <section id="run-view" hidden>
-      <div class="run-head">
-        <div class="run-title-wrap">
-          <h2 id="run-title"></h2>
-          <div id="run-sub" class="muted small"></div>
-        </div>
-        <div class="row">
-          <button id="btn-copy" class="primary" title="Paths, flags, commit, KPIs, events, notes and phone offsets as Markdown">Copy analysis summary</button>
-        </div>
-      </div>
+  <div class="run-main">
+    <div id="empty-state" class="empty"><h1>Runs</h1><p class="muted">Choose a run to watch it frame by frame next to its measurements.</p><p class="muted">Folder: <code id="runs-dir-label"></code></p></div>
+    <div id="run-view" hidden>
+      <div class="run-head"><div><h1 id="run-title"></h1><div id="run-sub" class="muted"></div></div>
+        <div class="row"><button id="btn-copy" title="Settings, results, events and notes as Markdown">Copy summary</button><button id="run-delete" hidden>Delete</button></div></div>
       <div id="run-chips" class="chips"></div>
-      <div id="readonly-banner" class="banner" hidden>
-        <span>This <code>outputs/live</code> session is not archived yet: notes, tags and phone videos need an archived copy.</span>
-        <button id="btn-import-here" class="primary">Import into archive</button>
-      </div>
-      <div id="kpis" class="kpis"></div>
-
+      <div id="readonly-banner" class="notice" hidden><div><b>Not archived yet</b><span>Notes, tags and phone videos need an archived copy.</span></div><button id="btn-import-here">Import into the archive</button></div>
       <div class="players">
         <div class="player">
-          <div class="player-head">
-            <div class="seg" id="src-toggle" role="group" aria-label="Video">
-              <button data-src="overlay.mp4" class="on">Overlay</button>
-              <button data-src="original.mp4">Original</button>
-            </div>
-            <span id="main-status" class="muted small"></span>
-          </div>
-          <div class="video-box"><video id="v-main" preload="auto" playsinline muted></video>
-            <div class="video-msg" id="main-msg" hidden></div></div>
+          <div class="player-head"><div class="seg" id="src-toggle" role="group" aria-label="Video"><button data-src="overlay.mp4" class="on">Overlay</button><button data-src="original.mp4">Original</button></div><span id="main-status" class="muted"></span></div>
+          <div class="video-box"><video id="v-main" preload="auto" playsinline muted></video><div class="video-msg" id="main-msg" hidden></div></div>
         </div>
         <div class="player" id="phone-panel">
-          <div class="player-head">
-            <select id="phone-select" aria-label="Phone video"></select>
-            <label class="btn" id="phone-upload-label">Upload phone video<input type="file" id="phone-file" accept="video/*,.mov,.mkv,.m4v" hidden></label>
-            <button id="phone-remove" title="Detach and delete this phone video">Remove</button>
-          </div>
-          <div class="video-box"><video id="v-phone" preload="auto" playsinline muted></video>
-            <div class="video-msg" id="phone-msg">No phone video attached. Upload a top-down clip to view it beside the run.</div></div>
-          <div id="upload-progress" class="upload" hidden><progress max="1" value="0"></progress><span class="small muted"></span></div>
+          <div class="player-head"><select id="phone-select" aria-label="Phone video"></select>
+            <label class="button" id="phone-upload-label">Add phone video<input type="file" id="phone-file" accept="video/*,.mov,.mkv,.m4v" class="visually-hidden"></label>
+            <button id="phone-remove">Remove</button></div>
+          <div class="video-box"><video id="v-phone" preload="auto" playsinline muted></video><div class="video-msg" id="phone-msg"></div></div>
+          <div id="upload-progress" class="upload" hidden><progress max="1" value="0"></progress><span class="muted"></span></div>
           <div class="sync" id="sync-controls">
-            <div class="sync-row">
-              <label for="offset-num" class="small">Sync offset</label>
-              <input type="range" id="offset-range" min="-30" max="30" step="0.01" aria-label="Phone offset slider">
-              <input type="number" id="offset-num" step="0.01" aria-label="Phone offset seconds"><span class="small muted">s</span>
-              <span id="offset-state" class="small muted"></span>
-            </div>
-            <div class="sync-row">
-              <button data-nudge="-1">−1 s</button><button data-nudge="-0.1">−0.1 s</button><button data-nudge="-frame">−1 frame</button>
-              <button data-nudge="frame">+1 frame</button><button data-nudge="0.1">+0.1 s</button><button data-nudge="1">+1 s</button>
-              <span class="spacer"></span>
-              <button id="sync-free" title="Unlock the phone video and scrub it on its own to the same moment as the run video">Scrub phone alone</button>
-              <button id="sync-here" class="primary" hidden title="offset = phone time − run time, then lock again">Set offset here</button>
-            </div>
-            <div class="small muted">phone time = run video time + offset</div>
+            <div class="row"><label for="offset-num">Sync offset</label><input type="range" id="offset-range" min="-30" max="30" step="0.01" aria-label="Phone offset slider"><input type="number" id="offset-num" step="0.01" aria-label="Phone offset in seconds"><span class="muted">s</span><span id="offset-state" class="muted"></span></div>
+            <div class="row tight"><button data-nudge="-1">−1 s</button><button data-nudge="-0.1">−0.1 s</button><button data-nudge="-frame">−1 frame</button><button data-nudge="frame">+1 frame</button><button data-nudge="0.1">+0.1 s</button><button data-nudge="1">+1 s</button>
+              <button id="sync-free" title="Scrub the phone video on its own to the same moment as the run video">Move phone video alone</button><button id="sync-here" class="primary" hidden>Sync here</button></div>
           </div>
         </div>
       </div>
-
       <div class="transport">
-        <button id="btn-play" class="primary" title="Space">Play</button>
-        <button id="btn-prev-ev" title="Previous event ([)">⏮ Event</button>
-        <button id="btn-back" title="Previous frame (←, Shift = 10)">◀ Frame</button>
-        <button id="btn-fwd" title="Next frame (→, Shift = 10)">Frame ▶</button>
-        <button id="btn-next-ev" title="Next event (])">Event ⏭</button>
-        <div class="seg" id="speed-seg" role="group" aria-label="Playback speed">
-          <button data-speed="0.25">0.25×</button><button data-speed="0.5">0.5×</button><button data-speed="1" class="on">1×</button>
-        </div>
-        <span id="clock" class="clock"></span>
-        <span class="spacer"></span>
-        <span class="small muted">Chart window</span>
-        <div class="seg" id="window-seg" role="group" aria-label="Chart window">
-          <button data-window="0" class="on">All</button><button data-window="60">60 s</button><button data-window="20">20 s</button><button data-window="8">8 s</button>
-        </div>
+        <button id="btn-play" class="primary">Play</button>
+        <button id="btn-prev-ev" title="Previous event ( [ )">Previous event</button><button id="btn-back" title="Left arrow, with Shift 10 frames" aria-label="Back one frame">−1 frame</button><button id="btn-fwd" title="Right arrow, with Shift 10 frames" aria-label="Forward one frame">+1 frame</button><button id="btn-next-ev" title="Next event ( ] )">Next event</button>
+        <div class="seg" id="speed-seg" role="group" aria-label="Playback speed"><button data-speed="0.25">¼×</button><button data-speed="0.5">½×</button><button data-speed="1" class="on">1×</button></div>
+        <span id="clock" class="num"></span><span class="spacer"></span>
+        <div class="seg" id="window-seg" role="group" aria-label="Seconds shown in the charts"><button data-window="0" class="on">Whole run</button><button data-window="60">60 s</button><button data-window="20">20 s</button><button data-window="8">8 s</button></div>
       </div>
-
-      <div class="charts-card">
-        <div class="legend" id="band-legend"></div>
-        <div id="charts"></div>
-        <div id="tooltip" class="tooltip" hidden></div>
-      </div>
-
+      <div id="kpis" class="kpis"></div>
+      <div class="charts-card"><div class="legend" id="band-legend"></div><div id="charts"></div><div id="tooltip" class="tooltip" hidden></div></div>
       <div class="lower">
-        <div class="card">
-          <h3>Events</h3>
-          <div id="event-filter" class="chips"></div>
-          <div class="table-scroll"><table id="events-table"><thead><tr><th>Event</th><th>Frames</th><th>Video time</th><th>Length</th></tr></thead><tbody></tbody></table></div>
-        </div>
-        <div class="card">
-          <h3>At the playhead</h3>
-          <table id="readout" class="kv"></table>
-        </div>
-        <div class="card">
-          <h3>Notes &amp; tags</h3>
-          <label class="small muted" for="tags-input">Tags (comma separated)</label>
-          <input id="tags-input" type="text" placeholder="e.g. lap-3, hairpin, good">
-          <label class="small muted" for="notes">Notes</label>
-          <textarea id="notes" rows="7" placeholder="What happened, what to try next…"></textarea>
-          <div class="row"><button id="btn-save" class="primary">Save notes &amp; tags</button><span id="notes-state" class="small muted"></span></div>
-        </div>
-        <div class="card">
-          <h3>Run details</h3>
-          <dl id="details" class="details"></dl>
-        </div>
+        <div class="panel"><h2>Events</h2><div id="event-filter" class="chips"></div><div class="table-scroll"><table id="events-table"><thead><tr><th>Event</th><th>Frames</th><th>Video time</th><th>Length</th></tr></thead><tbody></tbody></table></div></div>
+        <div class="panel"><h2>At this frame</h2><table id="readout" class="kv"></table></div>
+        <div class="panel"><h2>Notes</h2><label class="stack">Tags, separated by commas<input id="tags-input" type="text"></label><label class="stack">Notes<textarea id="notes" rows="7"></textarea></label><div class="row"><button id="btn-save" class="primary">Save notes</button><span id="notes-state" class="muted"></span></div></div>
+        <div class="panel"><h2>How it was run</h2><dl id="details" class="details"></dl></div>
       </div>
-    </section>
-  </main>
-</div>
+    </div>
+  </div>
+</section>
+</main>
 
-<dialog id="compare-dialog">
-  <div class="dialog-head"><h2>Compare runs</h2><button id="compare-close" aria-label="Close">Close</button></div>
-  <div class="table-scroll"><table id="compare-table" class="compare"></table></div>
-  <p class="small muted">Δ = B − A. “better / worse” only for KPIs with a clear direction.</p>
-</dialog>
-<dialog id="upload-dialog">
-  <div class="dialog-head"><h2>Upload a video to replay</h2><button id="upload-close" aria-label="Close">Close</button></div>
-  <p class="muted">The lane center, Wheel % and Speed % are drawn on your video and logged to a CSV. Everything stays on this
-    computer, and no car is involved.</p>
-  <label id="replay-drop" class="drop" for="replay-file">
-    <strong id="replay-name">Choose a video, or drop it here</strong>
-    <span class="small muted">MP4, MOV, M4V, WebM, MKV or AVI, filmed from the car's point of view</span>
-    <input type="file" id="replay-file" accept="video/*,.mov,.mkv,.m4v,.avi" class="visually-hidden">
-  </label>
-  <div class="form-row">
-    <label for="replay-theme">Track colour</label>
-    <select id="replay-theme">
-      <option value="auto">Detect automatically (navy or white)</option>
-      <option value="dark">Navy road, white dashes</option>
-      <option value="light">White sheet, black lines</option>
-      <option value="pink">Pink sheet, thin lines</option>
-    </select>
-  </div>
-  <div class="form-row">
-    <label for="replay-camera">Filmed by</label>
-    <select id="replay-camera">
-      <option value="course">Another camera (course videos)</option>
-      <option value="car">Our race car (live camera settings)</option>
-    </select>
-  </div>
-  <div id="replay-progress" class="upload" hidden><progress max="1" value="0"></progress><span class="small muted"></span></div>
-  <p id="replay-error" class="form-error" role="alert" hidden></p>
-  <div class="row"><span class="spacer"></span><button id="replay-start" class="primary" disabled>Upload and run</button></div>
-</dialog>
-<div id="toast" class="toast" hidden></div>
-<script src="/static/app.js"></script>
+<dialog id="compare-dialog" class="wide"><div class="row spread"><h1>Compare runs</h1><button id="compare-close">Close</button></div><div class="table-scroll tall"><table id="compare-table" class="compare"></table></div></dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+<script type="module" src="/static/app.js"></script>
 </body>
 </html>

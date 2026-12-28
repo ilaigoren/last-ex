@@ -1,8 +1,23 @@
-"""The dashboard's HTTP server: Python standard library only, bound to localhost by default.
+"""The web app's HTTP server: Python standard library only, bound to localhost by default.
 
-Pages: ``/`` (the app) and ``/static/*``. JSON API (``<id>`` = a run folder name; ``_live`` = an
+Pages: ``/`` (the app) and ``/static/*``; nothing is ever loaded from the internet, because the laptop
+has none while it is on the car's WiFi. JSON API (``<id>`` = a run folder name; ``_live`` = an
 unarchived ``outputs/live`` session, read-only until imported)::
 
+  Driving (this computer only)
+    GET    /api/setup                             start speed, rehearsals, tracks, palettes, WiFi
+    GET    /api/track?name=random:7               a track's outline, for its map
+    POST   /api/drive/sim                         start the simulator
+    POST   /api/drive/car                         start the real car (or a rehearsal: no car, no packets)
+    POST   /api/drive/test                        the hardware self-test, wheels off the ground
+    POST   /api/drive/end                         stop the car, finish the recording, end the session
+    WS     /ws/drive?tab=<id>                     the cockpit: state + pictures out, controls in
+  Video overlay
+    GET    /api/replays                           overlays and simulator recordings, jobs with progress
+    PUT    /api/replays?name=<v.mp4>&theme=&camera=&pace=  upload a video (raw body) and draw on it
+    DELETE /api/replays/<id>                      cancel + delete
+    WS     /ws/replays/<id>                       the pictures of a running job; pause / pace in
+  Runs
     GET    /api/runs                              runs + KPIs, the unarchived live session, ffmpeg
     GET    /api/runs/<id>                         run_meta.json + files + fps
     GET    /api/runs/<id>/telemetry               per-frame columns + events
@@ -15,15 +30,13 @@ unarchived ``outputs/live`` session, read-only until imported)::
     POST   /api/runs/<id>/phone/<file>            {"offset_s": 1.25, "label": "..."}
     DELETE /api/runs/<id>/phone/<file>            detach + delete
     POST   /api/import-live                       archive the unarchived outputs/live session
-    GET    /api/replays                           uploaded videos and the progress of their overlay jobs
-    PUT    /api/replays?name=<v.mp4>&theme=&camera=  upload a video (raw body) and run the overlay on it
-    DELETE /api/replays/<id>                      cancel + delete a replay
 
 A finished replay is read like a run: ``/api/runs/<id>/...`` also looks in ``outputs/replays``.
 
 Requests that change anything must carry ``X-Dashboard: 1`` (a web page elsewhere cannot send it
-without a CORS preflight, which this server never grants), and the ``Host`` header must name
-this machine when it listens on loopback (no DNS rebinding).
+without a CORS preflight, which this server never grants), a WebSocket must come from our own page
+(``Origin``), and the ``Host`` header must name this machine when it listens on loopback (no DNS
+rebinding). Driving is refused to every other computer, also when ``--host`` opens the server to them.
 """
 
 from __future__ import annotations
@@ -32,6 +45,8 @@ import json
 import mimetypes
 import re
 import shutil
+import socket
+import sys
 import threading
 import webbrowser
 from http import HTTPStatus
@@ -40,11 +55,15 @@ from pathlib import Path
 from typing import Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from src.dashboard import setups
+from src.dashboard.link import WebSocket
 from src.dashboard.media import MediaCache
 from src.dashboard.replays import REPLAYS_DIR, UPLOAD_DIR, ReplayJobs
+from src.dashboard.sessions import BusyError, DriveDesk, Session, Viewer
 from src.runs import archive
 from src.runs.metrics import KPI_TABLE, compute_summary, detect_events, load_telemetry, summarize
 from src.runs.report import markdown_summary
+from src.simulation.palette import PALETTES
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 LIVE_ID = "_live"
@@ -74,7 +93,56 @@ class DashboardApp:
         self.live_dir = Path(live_dir)
         self.media = media or MediaCache()
         self.replays = ReplayJobs(replays_dir)
+        self.desk = DriveDesk(on_car=self.replays.hold)
         self.import_lock = threading.Lock()
+
+    def close(self) -> None:
+        """Stop the car and save its recording before the server goes away."""
+        self.desk.close()
+        self.replays.close()
+
+    # ------------------------------------------------------------------ driving
+    def setup(self) -> dict:
+        return {"car": {"speed": setups.CAR_SPEED, "ip": setups.CAR_IP, "wifi": setups.on_car_wifi(),
+                        "rehearsals": self.rehearsals()},
+                "sim": {"tracks": [{"id": k, "label": v, **setups.outline(k)} for k, v in setups.TRACKS.items()],
+                        "palettes": [{"id": k, "label": label, "colors": p.as_dict()} for k, (label, p) in PALETTES.items()]}}
+
+    def rehearsals(self) -> list:
+        """Recorded drives on our two tracks that can stand in for the car's camera, newest first."""
+        found = []
+        for path in archive.list_run_dirs(self.runs_dir):
+            if (path / "original.mp4").is_file():
+                meta = archive.read_meta(path) or {}
+                theme = (meta.get("flags") or {}).get("track_theme")
+                if theme in setups.CAR_THEMES:
+                    found.append({"run_id": path.name, "duration_s": meta.get("duration_s"), "theme": theme})
+        return found[:40]
+
+    def start_car(self, body: dict, tab: str) -> Session:
+        options, rehearse = dict(body.get("options") or {}), body.get("rehearse")
+        video = None
+        if rehearse:
+            folder = archive.run_dir_for(str(rehearse), self.runs_dir)
+            if folder is None or not (folder / "original.mp4").is_file():
+                raise ApiError(404, f"no recorded video in run '{rehearse}'")
+            video = folder / "original.mp4"
+            theme = ((archive.read_meta(folder) or {}).get("flags") or {}).get("track_theme")
+            if theme in setups.CAR_THEMES:
+                options["theme"] = theme  # the track in the recording, whatever the page has selected
+        argv = setups.car_argv(options, self.runs_dir, video)
+        return self.desk.start("car", {"argv": argv, "about": {
+            "command": archive.command_line(argv), "options": options, "rehearsal": rehearse or None}}, tab)
+
+    def start_test(self, body: dict, tab: str) -> Session:
+        argv = setups.test_argv(dict(body.get("options") or {}))
+        return self.desk.start("test", {"argv": argv, "about": {"command": archive.command_line(argv)}}, tab)
+
+    def start_sim(self, body: dict, tab: str) -> Session:
+        options = setups.sim_options(body, self.replays.dir)
+        about = {k: options[k] for k in ("track", "noise", "seed", "duration", "record")}
+        return self.desk.start("sim", {"options": options, "about": {**about, "outline": setups.outline(options["track"])}},
+                               tab)
 
     # ------------------------------------------------------------------ runs
     def resolve(self, run_id: str) -> Tuple[Path, bool]:
@@ -173,6 +241,12 @@ class DashboardApp:
 
 # ------------------------------------------------------------------ HTTP
 _ROUTES = [
+    ("GET", re.compile(r"^/api/setup$"), "get_setup"),
+    ("GET", re.compile(r"^/api/track$"), "get_track"),
+    ("POST", re.compile(r"^/api/drive/(sim|car|test)$"), "post_drive"),
+    ("POST", re.compile(r"^/api/drive/end$"), "post_drive_end"),
+    ("GET", re.compile(r"^/ws/drive$"), "ws_drive"),
+    ("GET", re.compile(r"^/ws/replays/([^/]+)$"), "ws_replay"),
     ("GET", re.compile(r"^/api/runs$"), "get_runs"),
     ("GET", re.compile(r"^/api/runs/([^/]+)$"), "get_run"),
     ("GET", re.compile(r"^/api/runs/([^/]+)/telemetry$"), "get_telemetry"),
@@ -214,7 +288,7 @@ def parse_range(header: Optional[str], size: int) -> Optional[Tuple[int, int]]:
 
 class DashboardHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "RunDashboard/1"
+    server_version = "RaceControl/2"
 
     @property
     def app(self) -> DashboardApp:
@@ -241,7 +315,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 raise ApiError(403, "unexpected Host header")
             if method in ("POST", "PUT", "DELETE") and self.headers.get("X-Dashboard") != "1":
                 raise ApiError(403, "missing X-Dashboard header")
-            if method in ("GET", "HEAD") and not path.startswith("/api/"):
+            if method in ("GET", "HEAD") and not path.startswith(("/api/", "/ws/")):
                 return self._static(path, head=method == "HEAD")
             for m, pattern, name in _ROUTES:
                 if m == method and (match := pattern.match(path)):
@@ -251,6 +325,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except ApiError as exc:
             self._drain_body()
             self._json({"error": str(exc)}, exc.status)
+        except BusyError as exc:
+            self._drain_body()
+            self._json({"error": str(exc)}, 409)
         except (ValueError, KeyError) as exc:
             self._drain_body()
             self._json({"error": str(exc).strip("'\"")}, 400 if isinstance(exc, ValueError) else 404)
@@ -284,6 +361,70 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 left -= len(chunk)
         except OSError:
             pass
+
+    def _need_this_computer(self) -> None:
+        if self.client_address[0] not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            raise ApiError(403, "the car can only be driven from the computer the server runs on")
+
+    def _websocket(self) -> WebSocket:
+        """Accept a WebSocket from our own page. Browsers let any site open one, so ``Origin`` must
+        match: a web page in another tab must not be able to drive the car."""
+        key, origin = self.headers.get("Sec-WebSocket-Key"), self.headers.get("Origin")
+        if "websocket" not in (self.headers.get("Upgrade") or "").lower() or not key:
+            raise ApiError(426, "this address is a WebSocket")
+        if origin is not None and urlsplit(origin).netloc.lower() != (self.headers.get("Host") or "").strip().lower():
+            raise ApiError(403, "unexpected Origin")
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", WebSocket.accept_key(key))
+        self.end_headers()
+        self.wfile.flush()
+        self.close_connection = True  # when the handler returns
+        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        return WebSocket(self.connection, self.rfile)
+
+    # ------------------------------------------------------------------ API: driving
+    def get_setup(self) -> None:
+        self._json(self.app.setup())
+
+    def get_track(self) -> None:
+        self._json(setups.outline((self.query.get("name") or [""])[0]))
+
+    def post_drive(self, kind: str) -> None:
+        self._need_this_computer()
+        body = self._read_json()
+        start = {"sim": self.app.start_sim, "car": self.app.start_car, "test": self.app.start_test}[kind]
+        self._json(start(body, str(body.get("tab") or "")).public(), 201)
+
+    def post_drive_end(self) -> None:
+        self._need_this_computer()
+        self._read_json()
+        self.app.desk.end()
+        self._json({"ok": True})
+
+    def ws_drive(self) -> None:
+        self._need_this_computer()
+        self.app.desk.attach(self._websocket(), (self.query.get("tab") or [""])[0][:64])
+
+    def ws_replay(self, run_id: str) -> None:
+        jobs = self.app.replays
+        if archive.run_dir_for(run_id, jobs.dir) is None:
+            raise ApiError(404, f"no replay '{run_id}'")
+        ws = self._websocket()
+        viewer = Viewer(ws)
+
+        def write() -> None:
+            while not ws.closed:
+                viewer.step(jobs.session(run_id), {"run_id": run_id})
+
+        threading.Thread(target=write, daemon=True).start()
+        while (message := ws.receive()) is not None:
+            session = jobs.session(run_id)
+            if message.get("t") == "frame":
+                viewer.wants_frame = True
+            elif session is not None and message.get("t") in ("pause", "pace"):
+                session.send({k: message[k] for k in ("t", "on", "pace") if k in message})
 
     # ------------------------------------------------------------------ responses
     def _send(self, status: int, body: bytes, content_type: str, extra: Optional[dict] = None) -> None:
@@ -457,14 +598,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 
     # ------------------------------------------------------------------ API: video replay
+    def _recording_now(self) -> Optional[str]:
+        """The run id a driving session is still writing."""
+        session = self.app.desk.session
+        return session.info.get("record") if session is not None and session.alive else None
+
     def get_replays(self) -> None:
-        self._json({"replays": self.app.replays.list()})
+        busy = self._recording_now()
+        self._json({"replays": [r for r in self.app.replays.list() if r["run_id"] != busy]})
 
     def put_replay(self) -> None:
         jobs = self.app.replays
-        name, theme, camera = ((self.query.get(k) or [default])[0]
-                               for k, default in (("name", ""), ("theme", "auto"), ("camera", "course")))
-        ext = jobs.check(name, theme, camera)  # ValueError -> 400
+        name, theme, camera, pace = ((self.query.get(k) or [default])[0] for k, default in (
+            ("name", ""), ("theme", "auto"), ("camera", "course"), ("pace", "0")))
+        pace = float(pace)
+        ext = jobs.check(name, theme, camera, pace)  # ValueError -> 400
         length = self._upload_length()
         folder = jobs.new_folder()
         try:
@@ -477,9 +625,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             shutil.rmtree(folder, ignore_errors=True)
             raise
         frames = round(probe.duration_s * probe.fps) if probe.duration_s and probe.fps else None
-        self._json(jobs.start(folder, upload, name, theme, camera, frames), 201)
+        self._json(jobs.start(folder, upload, name, theme, camera, frames, pace), 201)
 
     def delete_replay(self, run_id: str) -> None:
+        if run_id == self._recording_now():
+            raise ApiError(409, "this drive is still being recorded: end the session first")
         self.app.replays.delete(run_id)  # KeyError -> 404
         self._json({"deleted": run_id})
 
@@ -502,14 +652,17 @@ def make_server(host: str = "127.0.0.1", port: int = 8000, runs_dir: Path = arch
 def serve(host: str = "127.0.0.1", port: int = 8000, runs_dir: Path = archive.RUNS_DIR,
           live_dir: Path = archive.LIVE_DIR, open_browser: bool = False, verbose: bool = False,
           replays_dir: Path = REPLAYS_DIR, page: str = "") -> None:
-    """``page``: "#replay" opens the browser on the upload dialog."""
+    """``page``: "#replay" opens the browser on the video overlay page."""
+    for stream in (sys.stdout, sys.stderr):  # a folder name the output cannot show must not stop the website
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     server = make_server(host, port, runs_dir, live_dir, verbose=verbose, replays_dir=replays_dir)
     shown_host = "localhost" if host in ("127.0.0.1", "0.0.0.0", "::") else host
     url = f"http://{shown_host}:{server.server_address[1]}/{page}"
     app = server.app
     count = len(archive.list_run_dirs(app.runs_dir))
     live = archive.unarchived_live(app.live_dir, app.runs_dir)
-    print(f"run dashboard    : {url}  (Ctrl+C to stop)", flush=True)
+    print(f"website          : {url}  (Ctrl+C to stop)", flush=True)
     print(f"runs             : {count} in {app.runs_dir.resolve()}"
           + (f"; unarchived session in {app.live_dir} (import it from the page)" if live else ""), flush=True)
     print(f"ffmpeg           : {app.media.ffmpeg or 'not found - only H.264 MP4s will play'}", flush=True)
@@ -520,4 +673,5 @@ def serve(host: str = "127.0.0.1", port: int = 8000, runs_dir: Path = archive.RU
     except KeyboardInterrupt:
         pass
     finally:
+        app.close()
         server.server_close()

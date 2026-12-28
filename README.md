@@ -6,13 +6,13 @@ lane, and sends the steering and speed back to the car. Nobody touches the contr
 ![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)
 ![OpenCV](https://img.shields.io/badge/OpenCV-4.8%2B-5C3EE8?logo=opencv&logoColor=white)
 ![NumPy](https://img.shields.io/badge/NumPy-1.24%2B-013243?logo=numpy&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-714%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-733%20passing-brightgreen)
 ![Benchmark](https://img.shields.io/badge/benchmark-10%2F10%20passing-brightgreen)
 
-**Contents:** [The problem](#-the-problem) · [The car in action](#-the-car-in-action) · [Assignment checklist](#-assignment-checklist) ·
-[Quickstart](#-quickstart) · [Try your own video](#-try-your-own-video) · [Drive the real car](#-live-classroom-demo) ·
-[Run archive & dashboard](#-run-archive--dashboard) · [Cockpit](#-cockpit---gui) · [Results](#-results) ·
-[How it works](#-architecture) · [Tests and documents](#-testing--documentation)
+**Contents:** [The problem](#-the-problem) · [The car in action](#-the-car-in-action) ·
+**[Web Control Center](#-web-control-center)** · [Assignment checklist](#-assignment-checklist) · [Quickstart](#-quickstart) ·
+[Drive the real car](#-drive-the-real-car) · [Terminal reference](#-terminal-reference-optional) · [Recordings](#-recordings) ·
+[Results](#-results) · [How it works](#-architecture) · [Tests and documents](#-testing--documentation)
 
 ---
 
@@ -58,10 +58,6 @@ Two 180° hairpins joined by an S-bend, with every corner tighter than the car's
 right spot and hold full lock, so we drive it slower. It completes 3 laps (17.0, 18.4 and 18.4 s), clipping one inner corner on the
 first. On lap 4, after 66 s, it turns in too wide and leaves the lane. The failsafe then stops the motor by itself.
 
-```bash
-python main.py live --track-theme pink --gui --min-throttle 0x92 --max-throttle 0x93 --steer-center-byte 0x75 --steer-left-byte 0x2A --pid hold.json
-```
-
 ### 2. Easy pink course
 
 [![One lap on the easy pink course](docs/media/track1_easy_pink_preview.webp)](docs/media/track1_easy_pink_side_by_side.mp4)
@@ -70,10 +66,6 @@ python main.py live --track-theme pink --gui --min-throttle 0x92 --max-throttle 
 
 A bean-shaped loop with wider corners. The car completes 4 laps of about 11 s each. The top-right corner is the difficult one: the car
 touches the outer line there on laps 1 and 2, and runs wide on lap 5, 53 s in, where the run ends.
-
-```bash
-python main.py live --track-theme pink --gui --max-throttle 0x95 --steer-center-byte 0x75 --steer-left-byte 0x2A --pid hold.json
-```
 
 ### 3. White board
 
@@ -84,11 +76,16 @@ python main.py live --track-theme pink --gui --max-throttle 0x95 --steer-center-
 Our best run: 7 laps in a row, 6 of them within the minute, all between 8.5 and 9.2 s. The car stays between the borders for the whole
 video, and we stopped it by hand.
 
+### Repeat a race
+
+In the [Web Control Center](#-web-control-center), choose Pink or White and set the two speeds from the table. The same in the terminal:
+
 ```bash
+# 1. hard pink   2. easy pink   3. white board
+python main.py live --track-theme pink --gui --min-throttle 0x92 --max-throttle 0x93 --steer-center-byte 0x75 --steer-left-byte 0x2A --pid hold.json
+python main.py live --track-theme pink --gui --max-throttle 0x95 --steer-center-byte 0x75 --steer-left-byte 0x2A --pid hold.json
 python main.py live --track-theme light --gui --max-throttle 0x95 --steer-center-byte 0x75 --steer-left-byte 0x2A --pid hold.json
 ```
-
-### What the settings mean
 
 | Setting | Meaning |
 |---|---|
@@ -99,6 +96,35 @@ python main.py live --track-theme light --gui --max-throttle 0x95 --steer-center
 | `setup_bias = 0` (default) | The car aims at the center line on straights and does not swing out before a corner. |
 
 The full analysis, lap by lap: **[docs/framework_results.md](docs/framework_results.md)**.
+
+## 💻 Web Control Center
+
+One website for everything: the car, the simulator, your videos and the recordings.
+
+```bash
+python main.py dashboard --port 8000 --open
+```
+
+It opens http://localhost:8000. Stop it with Ctrl+C.
+
+| Tab | What it does |
+|---|---|
+| **Real Car** | One panel: choose **Pink** or **White**, set the top and lowest speed, connect. Then switch between **Automatic** and **Manual**, change the speed while driving, and stop with the red button. Our car's steering trim and `hold.json` are already set. *Check without driving* holds the **rehearsal** (drive on the video of an earlier run; nothing is sent to the car) and the **hardware self-test**. |
+| **Simulator** | Drive, or let it drive, on five kinds of track. It opens as our real track, a **pink surface with black lines**; change any colour while it runs. |
+| **Video Overlay** | Upload any video filmed from the car's height and watch the lane being drawn on it, from ¼× to full speed. The video stays on your computer (`outputs/replays/`). |
+| **Runs** | Browse the recordings frame by frame, with charts, events, notes and a synced phone video. Tick two to compare them. |
+
+**📶 100 % offline.** Nothing is loaded from the internet, so it is safe to use on the car's Wi-Fi.
+
+**⌨️ Keys:** **W A S D** or arrows drive while held · **M** Automatic / Manual · **+ / −** top speed · **Space** or **Esc** stops, from every tab.
+
+**🛑 Safety**
+- The car stands still until you choose Automatic or press a drive key.
+- It stops by itself if the page is closed or freezes, if the website crashes, or if the video stops.
+- One browser tab has the controls. Others can watch, stop the car or take over.
+- The website runs the same `main.py live` as the terminal: same lane detector, controller and limits.
+
+**🎨 Simulator colours** are only for you: the car's camera keeps seeing the navy play-mat. Tick *The car's camera sees these colours too* to test the lane detector on them. It knows navy, white and pink tracks; on a red road, for example, it finds no lane.
 
 ## ✅ Assignment checklist
 
@@ -120,85 +146,39 @@ The full analysis, lap by lap: **[docs/framework_results.md](docs/framework_resu
 
 ```bash
 pip install -r requirements.txt
-python -m pytest                                                   # 714 tests, about 4 min
-python main.py simulate --track bean --display                     # watch the simulated car race
-python main.py video-overlay --input videos/2026110811243200.mp4   # run on a real FPV video
-python main.py video-overlay                                       # upload a video of your own
+python main.py dashboard --port 8000 --open     # the website
+python -m pytest                                # 733 tests, about 4 min
 ```
 
-Every run writes `original.mp4`, `overlay.mp4` and `log.csv` (`time,frame,wheel,speed`) to `outputs/<name>/`, or to `--out <folder>`:
-- **Frame-exact:** one video frame per `log.csv` row, at the exact source FPS.
-- **Small and web-playable:** H.264 (`libx264`, CRF 28, `yuv420p`), at most 960 px wide (1080p → 960×540). This uses `imageio-ffmpeg`; without it, OpenCV's larger `mp4v` is the fallback.
-- **In git:** all videos of the real car's runs (`outputs/runs/`), the three demo videos, and the `overlay.mp4` of `video_1`–`video_4` and `sim_playmat`. Other `*.mp4` files are ignored.
+No car is needed: start with the **Simulator** tab, or upload a video in **Video Overlay**.
 
-## 📤 Try your own video
+## 🏁 Drive the real car
 
-No car needed. Run
+1. Turn the car on and join its Wi-Fi in Windows. Start the website and open **Real Car**: it shows when you are connected.
+2. **Lift the wheels off the ground** and run the self-test (*Check without driving*). The wheels must go left, right and straight, then roll forward gently.
+3. Put the car on the track, pointing along the lane. Choose **Pink** or **White**: on the wrong colour it cannot find the lane.
+4. Set the speed, press **Connect to the car**, then **Automatic**. If it stalls in corners, raise the lowest speed.
+5. **Space** stops the car. **End session** stops it and saves the recording.
+
+<details>
+<summary><b>From the terminal, or with another car or track</b></summary>
 
 ```bash
-python main.py video-overlay
+python main.py live --dry-run --track-theme light          # check the camera and the lane; sends nothing
+python main.py live --test-hardware                        # 5 s self-test, wheels off the ground
+python main.py calibrate --track-theme light               # new lighting or another mat; S saves the settings
+python main.py live --track-theme light --gui              # drive, with a desktop window
 ```
 
-and a page opens in your browser. Click **Upload video** (or drop a file on the window), choose the track colour, and wait for the
-progress bar. The result opens by itself: your video with the overlay, next to charts of the steering and speed the car would have used.
-The same button is in the [dashboard](#-run-archive--dashboard).
+- **Always name the track** (`light`, `pink` or `dark`): a wrong `auto` choice lasts the whole run.
+- **The self-test** prints every step with its exact bytes. If left points right, add `--invert-steering`. If full lock is weak, widen it with `--steer-left-byte` / `--steer-right-byte`. If straight is not straight, trim with `--steer-center-byte`. If the wheels do not turn, raise `--min-throttle`.
+- **After `calibrate`**, add `--vision-config outputs/calibrated_vision.json`.
+- **Check the stream** in VLC: `rtsp://172.16.11.1/live/ch00_1`. The car's protocol is described in [the starter-code README](reference/my-car-control-master/README.md).
+- **Stop:** **Q** in the video window or **Ctrl+C**. In the `--gui` window **Space** stops the car, and **Q** / **Esc** stop it and quit.
+- **On exit** the car always gets stop + center (10 packets over 0.5 s), even after an error, and the recording is saved.
+- **Dead-man switch:** with no new command for 0.5 s (frozen stream, stuck loop) the car is stopped. After 5 s without a frame the run ends.
 
-- Your video stays on your computer, in `outputs/replays/` (not in git). You can delete it from the page.
-- Use a video filmed from the car's height, looking along a lane. Any common format works (mp4, mov, mkv, avi…).
-- A replay shows what the car *would* have done. The picture is recorded, so the commands do not change it.
-
-### CLI modes
-
-| Mode | Example | What it does |
-|---|---|---|
-| `simulate` | `python main.py simulate --track oval --noise 1 --display` | Races the simulated car for 60 s and prints laps, lap times and off-track events. `--noise 1` adds camera noise and glare. `--display` plays at 1× (25 fps; Q/ESC quits), `--fast` as fast as the CPU allows. `--gui` opens the [cockpit](#-cockpit---gui): drive by hand or switch the autopilot on (10 min run). |
-| `video-overlay` | `python main.py video-overlay --input videos/white_track.mp4` | Runs the full pipeline on a recorded video (nothing moves) and prints the track theme it used. Without `--input` it opens the [upload page](#-try-your-own-video). |
-| `benchmark` | `python main.py benchmark` | Races 10 scenarios (tracks × noise) and writes the metrics to `outputs/benchmark/`. |
-| `tune` | `python main.py tune --trials 20` | Random search over the PID gains in the simulator, checked on held-out tracks. Saves `outputs/tuned_pid.json` (use with `--pid`). |
-| `calibrate` | `python main.py calibrate --input videos/white_track.mp4` | HSV + ROI sliders beside the road mask. **S** saves `outputs/calibrated_vision.json` with its `track_theme` (use with `--vision-config`). Without `--input` it uses the live stream. |
-| `live` | `python main.py live --track-theme light` (first: `live --test-hardware`) | Drives the **real car** over WiFi: see [Live classroom demo](#-live-classroom-demo). `--gui` adds the [cockpit](#-cockpit---gui). |
-| `dashboard` | `python main.py dashboard --port 8000` | Local web page (http://localhost:8000) over the [run archive](#-run-archive--dashboard): synced videos + telemetry, phone clips, notes, run comparison. |
-
-**Tracks** (`simulate`, `benchmark --tracks`): `oval`, `stadium`, `bean`, `playmat`, `random:<seed>`, or a `track.json`. `playmat` copies the real mat. It has an outer loop, a right/left chicane, an inner S of a 180° **left** and a 180° **right** hairpin (22 cm radius), and red/white kerbs. It is the only preset with sharp right turns.
-
-**Track theme** (`video-overlay`, `live`, `calibrate`): `--track-theme auto | dark | light | pink`.
-- `dark`: navy road, **white** dashed center line (the original play-mat, `videos/2026…mp4`).
-- `light`: **white** road, **black** dashed center line and solid black edge lines (`videos/white_track.mp4`).
-- `pink`: pink sheet with thin lines and a dashed center line. Always choose it yourself; `auto` only tells dark from light.
-- `auto` (default): majority vote over the first 25 frames (1 s) that show a mat, then locked. Off-mat frames (car in a hand, a wall, the floor) do not vote.
-- A `--vision-config` JSON keeps the theme it was calibrated with; `--track-theme` overrides it.
-
-## 🏁 Live classroom demo
-
-The three commands under [The car in action](#-the-car-in-action) are the ones we race with. For the first time with a car, or a new track:
-
-1. Power on the car and join its WiFi (see [the starter-code README](reference/my-car-control-master/README.md)). Check the stream in VLC: `rtsp://172.16.11.1/live/ch00_1`.
-2. **Pass the theme explicitly**, because a wrong `auto` lock would last the whole run. Use `light` on the white board, `pink` on the pink sheet and `dark` on the navy mat. First check the pipeline without sending any packets:
-   ```bash
-   python main.py live --dry-run --track-theme light
-   ```
-3. **Lift the wheels off the ground** and run the 5-second hardware self-test (no video needed):
-   ```bash
-   python main.py live --test-hardware
-   ```
-   It prints each step with its exact bytes: center → FULL LEFT (`0x40`) → center → FULL RIGHT (`0xC0`) → half left / half right → gentle forward at `--min-throttle` → stop + center. Check that:
-   - LEFT really points the wheels left. If not, add `--invert-steering` (to every later command too).
-   - Full lock is a strong turn. If not, widen it with `--steer-left-byte 0x20 --steer-right-byte 0xE0`.
-   - "center" is straight. If not, trim with `--steer-center-byte` (e.g. `0x7C` or `0x84`).
-   - The drive wheels turn forward at the gentle step. If not, raise `--min-throttle`.
-4. In new lighting or on a different mat, run `python main.py calibrate --track-theme light`, then add `--vision-config outputs/calibrated_vision.json`.
-5. Put the car **on the mat, pointing along the lane**, and drive:
-   ```bash
-   python main.py live --track-theme light
-   ```
-   The HUD shows the stream's real fps, how old each frame is, any delay building up in the stream buffer (`Buffer +… ms`), the exact steering/throttle bytes and the PC's share of the delay (`PC … ms (vision … )`: frame in → UDP packet out). Each run also writes `outputs/live/diagnostics.csv` with one row per frame: lane found, offsets, bytes, frame freshness, per-stage times (`vision_ms`, `control_ms`, `send_ms`, `pc_latency_ms`, `post_ms`, `post_backlog`) and who drove (`mode`).
-
-   Or drive from the [cockpit](#-cockpit---gui): `python main.py live --track-theme light --gui`. It starts in MANUAL with the car stopped; click **AUTO** (or press **M**) to let the controller drive.
-
-**Emergency stop:** press **Q** in the video window, or **Ctrl+C** (also with `--headless`). In the cockpit: **Space** or the red **E-STOP** button (stays connected; Q / Esc quits).
-- **On exit:** the car always gets stop + center (10 packets over 0.5 s), even after an error or a failed start-up.
-- **Recording:** Ctrl+C does not reach the video encoder, so the recording up to that moment stays intact (`outputs/runs/<run_id>/`, copied to `outputs/live/`; or `--no-record`).
-- **Dead-man switch:** with no new command for 0.5 s (frozen stream, stuck loop), the heartbeat sends stop + center. After 5 s without a frame the run ends.
+</details>
 
 <details>
 <summary><b>Real-car settings in detail</b></summary>
@@ -207,12 +187,12 @@ The three commands under [The car in action](#-the-car-in-action) are the ones w
 - **Controller.** A slower, delay-tolerant preset (`live_pid_config` in [pid_controller.py](src/control/pid_controller.py)). It has a soft P term, an I term to cancel the car's pull and a median-of-3 glitch filter. It uses **progressive steering**: small errors stay calm on straights, while a real bend reaches full lock sooner. A **dropout of up to 0.4 s** is ridden out at a crawl with the steering held. After that the car **stops**, and it only drives again after 3 frames in a row see the lane. `--pid file.json` overrides single keys.
 - **Speed: braking before the curve, but never stalling in it.** 100 % (`--max-throttle`, `0x98`) on a straight; a sharp curve drops to a quarter of the range above `--min-throttle` (`0x95` with the defaults).
   - It slows as soon as the lane ahead bends (far point off-center, or bending away from the near one), not once the car already steers hard.
-  - It drives **continuously** through the curve: `--steer-throttle-boost` (default +4 bytes at full lock) adds throttle against the steering load, so full lock gets `0x99`, as on the third run.
+  - It drives **continuously** through the curve: `--steer-throttle-boost` (default +4 bytes at full lock) adds throttle against the steering load, so full lock gets `0x99`.
   - After the curve it speeds back up over ~0.7 s.
-  - The fourth run showed why there is **no `0x80` coast** and no curve throttle below `0x95` any more: at full lock the steering load nearly stalls the motor, and the round-4 preset's coast plus `0x94`–`0x96` made it corner worse (see [results_summary.md](docs/results_summary.md#6-fourth-real-car-run-outputslive-159-s-cornering-got-worse)).
+  - It never coasts at `0x80` in a curve: at full lock the steering load nearly stalls the motor ([why](docs/results_summary.md#6-fourth-real-car-run-outputslive-159-s-cornering-got-worse)).
 - **Camera.** The real car's horizon (55.5 %) and ROI (60 %) differ from the course videos. On the mat the lane width is fixed at what this camera shows, instead of being learned from the white run, which is the whole mat. Road pixels must also be at least 75 % as bright as the mat, because the floor next to it is light grey too. A stretched dark blob only counts as a dash if it has mat on both sides **across** it. A `--vision-config` replaces all of this.
 - **Steering authority.** If `--test-hardware` shows that "half left" barely turns the wheels, add `--steer-deadzone 0x10`: any steering then starts at least that many bytes from the center.
-- **Throttle.** Speed 0 % always sends `0x80` (stop). Any Speed > 0 % maps linearly into `[--min-throttle, --max-throttle]` (defaults `0x94`..`0x98`, from the real runs), so slow curve speeds still overcome motor stiction. Both bytes must be between `0x80` and `0xFF`, with min ≤ max; bytes below `0x80` mean reverse and are refused. If the car stalls in curves, raise `--min-throttle`; if straights are too fast or too slow, change `--max-throttle`. With `--gui` both can be changed while driving.
+- **Throttle.** Speed 0 % always sends `0x80` (stop). Any Speed > 0 % maps linearly into `[--min-throttle, --max-throttle]` (defaults `0x94`..`0x98`, from the real runs), so slow curve speeds still overcome motor stiction. Both bytes must be between `0x80` and `0xFF`, with min ≤ max; bytes below `0x80` mean reverse and are refused. If the car stalls in curves, raise `--min-throttle`; if straights are too fast or too slow, change `--max-throttle`. Both can be changed while driving.
 - **Stream (low latency).** `--rtsp-backend auto` (default) decodes the stream with the bundled ffmpeg binary (imageio-ffmpeg) and pipes raw BGR frames into Python with every buffer off (`-fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 -avioflags direct`); if that fails it falls back to OpenCV, which then decodes with **one** thread (OpenCV's default frame threading held back ~13 frames, about 0.5 s, on a 14-CPU laptop). `--rtsp-backend ffmpeg|opencv` forces one. A reader thread always keeps only the newest frame. `--rtsp-transport udp|tcp` forces a transport; `auto` tries UDP first, then TCP.
 - **Control path.** The control thread only does newest frame → detect → control → UDP (about 8.5 ms median, 15 ms p95 on a laptop). Rendering the overlay, recording and the cockpit/OpenCV window run in a background thread; every frame is still recorded (when rendering falls behind, the previous overlay is reused), so `log.csv`, `diagnostics.csv` and both videos stay frame-synced. A changed command is sent at once; an unchanged one is only repeated by the 20 Hz heartbeat.
 - **Check the end-to-end video latency** (stopwatch test): run a millisecond stopwatch on a phone, hold it in front of the car's camera next to the laptop screen showing the live window, and take a photo of both. The two times differ by the video latency (camera → WiFi → decoder → screen). Repeat 3–5 times and take the median.
@@ -224,73 +204,44 @@ The UDP protocol is the course starter code's ([actuators.py](src/actuators/actu
 
 </details>
 
-## 📂 Run archive & dashboard
+## ⌨️ Terminal reference (optional)
 
-Every recorded `live` run gets its own folder, e.g. `outputs/runs/2026-12-15_14-30-00_pink_0x95/`, holding `original.mp4`, `overlay.mp4`, `log.csv`, `diagnostics.csv` and `run_meta.json`. When the run ends the files are also copied to `outputs/live/`, so existing workflows keep working. `--out DIR` records into `DIR` as before (no archive folder). `--no-archive` records into `outputs/live/` only. All of `outputs/runs/` is in git, videos included.
+The website covers daily use. Every part also runs from the terminal; `benchmark`, `tune` and `calibrate` only there.
 
-`run_meta.json` holds:
-- the exact command and flags;
-- the resolved theme and PID config;
-- the git commit and whether the tree was dirty;
-- summary KPIs: lane found %, lost-lane and stop events, full-lock %, vision median and p95 ms;
-- your `notes`, `tags` and attached phone videos with their sync `offset_s` (phone time = run video time + offset).
+| Mode | Example | What it does |
+|---|---|---|
+| `dashboard` | `python main.py dashboard --port 8000 --open` | Starts the [Web Control Center](#-web-control-center). |
+| `live` | `python main.py live --track-theme light --gui` | Drives the [real car](#-drive-the-real-car). |
+| `simulate` | `python main.py simulate --track oval --noise 1 --display` | Races the simulated car for 60 s and prints laps, lap times and off-track events. `--noise 1` adds camera noise and glare. `--display` plays at 1×, `--fast` as fast as the CPU allows, `--gui` lets you drive. |
+| `video-overlay` | `python main.py video-overlay --input videos/white_track.mp4` | Runs the full pipeline on a recorded video (nothing moves). Without `--input` it opens the website's **Video Overlay** tab. |
+| `benchmark` | `python main.py benchmark` | Races 10 scenarios (tracks × noise) and writes the metrics to `outputs/benchmark/`. |
+| `tune` | `python main.py tune --trials 20` | Random search over the PID gains in the simulator, checked on held-out tracks. Saves `outputs/tuned_pid.json` (use with `--pid`). |
+| `calibrate` | `python main.py calibrate --input videos/white_track.mp4` | HSV + ROI sliders beside the road mask. **S** saves `outputs/calibrated_vision.json` with its `track_theme` (use with `--vision-config`). Without `--input` it uses the live stream. |
 
-It is written before the first frame and completed after the car has stopped. Nothing is added to the control loop.
+`--gui` (`live`, `simulate`) opens a desktop window with the same controls as the website. There **+ / −** change the top speed by 2 bytes. Reverse is only possible by hand, never in automatic mode.
 
-```bash
-python main.py dashboard --port 8000      # then open http://localhost:8000 (add --open to launch the browser)
-```
+**Tracks** (`simulate`, `benchmark --tracks`): `oval`, `stadium`, `bean`, `playmat`, `random:<seed>`, or a `track.json`. `playmat` copies the real mat. It has an outer loop, a right/left chicane, an inner S of a 180° **left** and a 180° **right** hairpin (22 cm radius), and red/white kerbs. It is the only preset with sharp right turns.
 
-The dashboard is standard-library Python with vanilla JS. It works offline and serves on 127.0.0.1 only.
-- **Run list:** search, tag filter, KPIs, and a side-by-side comparison of two runs.
-- **Playback:** overlay ↔ original (same frame), 0.25×/0.5×/1×, and frame stepping (← / →, Shift = 10, Space = play, [ / ] = previous/next event).
-- **Charts:** wheel, offsets, curvature, speed and vision ms. Shaded spans mark lost lane, stop, full lock and MANUAL. Click a chart to seek.
-- **Phone clips:** upload a top-down clip and play it side by side with an offset slider. Or use *Scrub phone alone → Set offset here* to sync on a shared moment.
-- **Upload video:** run the overlay on [a video of your own](#-try-your-own-video).
-- **Copy analysis summary:** puts a Markdown summary on the clipboard for a debugging session.
+**Track theme** (`video-overlay`, `live`, `calibrate`): `--track-theme auto | dark | light | pink`.
+- `dark`: navy road, **white** dashed center line (the original play-mat, `videos/2026…mp4`).
+- `light`: **white** road, **black** dashed center line and solid black edge lines (`videos/white_track.mp4`).
+- `pink`: pink sheet with thin lines and a dashed center line. Always choose it yourself; `auto` only tells dark from light.
+- `auto` (default): majority vote over the first 25 frames (1 s) that show a mat, then locked. Off-mat frames (car in a hand, a wall, the floor) do not vote.
+- A `--vision-config` JSON keeps the theme it was calibrated with; `--track-theme` overrides it.
 
-Videos that browsers cannot play (OpenCV `mp4v`, HEVC phone clips, `.mov`/`.mkv`) are transcoded once to `<run>/.cache/` with the bundled ffmpeg. An `outputs/live/` session that is not in the archive appears at the top of the list, with an **Import** button.
+## 📂 Recordings
 
-## 🎮 Cockpit (`--gui`)
+Every drive and every processed video writes `original.mp4`, `overlay.mp4` and `log.csv` (`time,frame,wheel,speed`). A real drive adds `diagnostics.csv` (per frame: lane, bytes, delays, who drove) and `run_meta.json`: the exact command and settings, the code version and a summary.
 
-```bash
-python main.py simulate --gui --track playmat     # practice on the simulated mat
-python main.py live --track-theme light --gui     # the real car
-```
+| Folder | Contents | In git |
+|---|---|---|
+| `outputs/runs/<date>_<track>_<speed>/` | Every real drive | Yes, with videos |
+| `outputs/live/` | A copy of the last real drive | Without videos |
+| `outputs/replays/` | The website's simulator drives and uploaded videos | No |
+| `outputs/<name>/`, or `--out <folder>` | `simulate` and `video-overlay` from the terminal | `overlay.mp4` of the examples below |
 
-The window shows the overlay video on the left. On the right are:
-- an animated steering wheel and the speed bar;
-- the exact steering and throttle bytes;
-- the mode (AUTO / MANUAL / E-STOP) and LANE LOCKED / LOST;
-- the video fps and the stream's buffer lag;
-- the throttle range: sliders and −/+ buttons, `0x80`–`0xFF`, min ≤ max, applied at once.
-
-It uses only tkinter, which comes with Python, so there are no extra packages. It **starts in MANUAL with the car stopped** (`0x80`): nothing moves until you click AUTO or press a drive key.
-
-| Key | Action |
-|---|---|
-| **W** / **↑** (hold) | Drive forward at Speed 100 % (`--max-throttle`). Release: stop (`0x80`). |
-| **S** / **↓** (hold) | **Reverse, MANUAL only**: the forward range mirrored below `0x80` (`0x68` with the defaults `0x94`–`0x98`, at most `0x60`). Release: stop (`0x80`). W and S together: stop. The panel shows **REV**. |
-| **A** / **←**, **D** / **→** (hold) | Full left / right lock. Release: straight. |
-| **M** | AUTO ↔ MANUAL. |
-| **Space** | E-STOP: MANUAL, Speed 0 %, wheel centered, sent at once. |
-| **+** / **=** / **]** | Max throttle +2 bytes, e.g. `0x94 – 0x98` → `0x94 – 0x9A`. |
-| **-** / **[** | Max throttle −2 bytes (min moves down with it if needed). |
-| **Q** / **Esc** | Stop the car and quit. |
-
-The mouse does the same: the **AUTO**, **MANUAL** and red **E-STOP** buttons, hold **▲ ◄ ► ▼** to drive (▼ = reverse), and the sliders and −/+ for max and min throttle.
-
-- **Same safety path as the autopilot.** Manual commands go through the same actuator as the controller's:
-  - the `0x80`–`0xFF` clamp, `--invert-steering`, `--steer-center-byte` and the steering boost;
-  - the 0.5 s dead-man switch: a frozen video stops the car even with W held;
-  - the recording: `log.csv`, and `diagnostics.csv`, whose `mode` column shows who drove.
-- **Keys.** A held key drives until it is released. The OS's key auto-repeat is ignored, including X11's release+press pairs, and one press of + or − is one step.
-  - A key held through a mode change or an E-STOP does nothing until it is pressed again.
-  - If the window loses focus, every key is released.
-  - A drive key in AUTO takes over (MANUAL), and entering AUTO restarts the controller from a standstill.
-- **Reverse is manual-only.** The cockpit's MANUAL mode is the only code that can send a byte below `0x80`: it needs a reverse command *and* an explicit `allow_reverse=True` at the actuator, which the autopilot never passes (its commands are clamped to Speed ≥ 0 %). Entering AUTO, E-STOP or losing the window focus while reversing sends stop at once; the dead-man switch and stop + center on exit apply as for forward. In `simulate --gui` the car drives backward with real reversing kinematics (wheels right → nose swings left). `log.csv` records a reverse as a negative `speed`.
-- **Quitting.** Closing the window, Q / Esc and Ctrl+C in the terminal all send stop + center first, then close the recording.
-- **`simulate --gui`** runs the simulator in real time (25 fps, 10 minutes unless `--duration` is given). It drives the simulator through the same byte mapping as the car, so the throttle controls work there too. With its range `0x80`–`0xFF` it drives like the plain simulator (speeds rounded to whole bytes).
+- **Frame-exact:** one video frame per `log.csv` row, at the source's own FPS.
+- **Small and web-playable:** H.264, at most 960 px wide, no sound. Without `imageio-ffmpeg`, OpenCV's larger `mp4v` is the fallback.
 
 ## 📊 Results
 
@@ -356,7 +307,7 @@ flowchart LR
 
 Every box is an abstract interface in [`src/interfaces/`](src/interfaces/), injected into one short [`AutonomousLoop`](src/engine/autonomous_loop.py).
 
-- **Commands:** `Wheel` runs 0–100 % (0 = full left, **50 = straight**, 100 = full right). `Speed` runs 0–100 % and never reverses (only the cockpit's manual reverse logs a negative `speed`).
+- **Commands:** `Wheel` runs 0–100 % (0 = full left, **50 = straight**, 100 = full right). `Speed` runs 0–100 % and never reverses (only reversing by hand logs a negative `speed`).
 - **Overlay vs. log:** only the overlay is smoothed, so people can read it: an adaptive EMA on the yellow line, an EMA on the green arrow, and a 5-frame HUD average. `log.csv` and the car get the **exact per-frame** command.
 
 <details>
@@ -391,10 +342,10 @@ src/
 ├── actuators/actuators.py         Mock / Sim / RC (UDP) actuators
 ├── simulation/                    tracks + FPV simulator
 ├── engine/                        autonomous loop, simulator benchmark, tuning, lap counter, real-run benchmark
-├── ui/                            --gui cockpit: state (cockpit.py, headless) + tkinter window
+├── ui/                            manual / automatic control (cockpit.py) + the --gui desktop window
 ├── runs/                          run archive: run_meta.json, KPIs / events, Markdown summary
-└── dashboard/                     local web dashboard (http.server + static HTML/CSS/JS), video upload
-tests/                             714 tests (pytest)
+└── dashboard/                     the Web Control Center: server, driving sessions (worker.py), pages (static/)
+tests/                             733 tests (pytest)
 docs/                              the documents listed below, and media/ with the three demo videos
 videos/                            real FPV course videos
 outputs/                           runs/ (every real race), benchmark/, laps/, video_1–4/, sim_playmat/, tuned PID
@@ -409,7 +360,7 @@ reference/my-car-control-master/   course starter code (car protocol reference)
 
 ## 📚 Testing & documentation
 
-`python -m pytest` runs 714 tests in about 4 minutes, with no car or GPU. They cover vision, control, logging, the simulator, end-to-end races, live-mode safety, the cockpit, the dashboard, video upload and [extreme situations](docs/testing_and_benchmark.md#extreme-situations-and-edge-cases): a dead camera, damaged files, heavy noise, nonsense input. All are headless except two short cockpit-window smoke tests, which are skipped where Tk has no display.
+`python -m pytest` runs 733 tests in about 4 minutes, with no car or GPU. They cover vision, control, logging, the simulator, end-to-end races, live-mode safety, the website and its controls, video upload and [extreme situations](docs/testing_and_benchmark.md#extreme-situations-and-edge-cases): a dead camera, damaged files, heavy noise, nonsense input. All are headless except two short tests of the desktop window, which are skipped where Tk has no display.
 
 | Document | Contents |
 |---|---|
