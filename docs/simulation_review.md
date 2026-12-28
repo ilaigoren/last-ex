@@ -39,7 +39,7 @@ plus simple car physics. That fits in about 200 lines of NumPy/OpenCV.
   perspective with no 3D engine, at ~10 ms per 640×360 frame.
 * **Race bookkeeping:** progress along the center line (laps cannot be faked by driving backwards),
   lap times, clean laps, and off-track events/time.
-* **Tracks:** `oval`, `stadium`, `bean`, `playmat` (the real mat's layout, with left and right 22 cm hairpins
+* **Tracks:** `board` ([our own track](#our-own-track)), `oval`, `stadium`, `bean`, `playmat` (the real mat's layout, with left and right 22 cm hairpins
   and red/white kerbs), `random:<seed>` (smooth random loops whose tightest curve is still drivable), or any JSON polyline.
 * **Robustness options:** sensor noise, brightness jitter and glare blobs (`--noise 1`).
 
@@ -72,6 +72,20 @@ simulator on `playmat`, with the car placed so that the detected center line run
 - **What does not:** the real mat has neighbouring roads, blur, uneven light and a slightly curved picture
   ([section 4](#4-known-gaps-sim-to-real)).
 
+### Our own track
+
+![Our real white board from above, next to the simulator's board track](media/board_real_vs_sim.jpg)
+
+*Left: the 100 × 70 cm board, stitched from 71 frames of the phone video with the car removed (its left edge is just outside the
+video). Right: `python main.py simulate --track board`.*
+
+- **Measured:** every bend is an arc with a 13.4 cm radius, the border lines are 16.2 cm apart, one lap is 2.69 m. The car drives it
+  counter-clockwise, as in the race.
+- **Result:** in a 60 s race it drives 12 clean laps, with a clean camera and with `--noise 1`. On the website it is clean in all
+  seven colours.
+- **Limit:** if the car's camera is also shown the white board, the car is clean up to a top speed of `0xE0` but leaves the road at
+  full speed. There the simulated car does 0.8 m/s; the real car's best lap (8.5 s) is about 0.3 m/s.
+
 ## 4. Known gaps (sim-to-real)
 * No fisheye distortion, motion blur, video compression artefacts or WiFi latency spikes.
 * A flat, perfectly lit mat. The real mat has folds, glare and many side roads and intersections.
@@ -82,7 +96,8 @@ live mode has a tunable throttle range (`--min-throttle` / `--max-throttle`).
 
 After the first real runs we measured the missing effects (reaction delay, steering that pulls to one side, a motor that stalls
 under load) and added them around the simulator: `python -m src.engine.real_car_check` races a controller with them switched on.
-The board tracks used in the final races, with corners tighter than the car's turning circle, are not simulated. They were tuned on
+The two pink courses are not simulated. On `board` the layout is ours, but the simulated car turns tighter than the real one, whose
+turning circle can be wider than the corners. So the real car was tuned on
 recordings of the real car ([how](testing_and_benchmark.md#12-on-the-real-car-record-replay-fix-drive-again)).
 
 How the control loop drives this simulator: [control_loop.md](control_loop.md).

@@ -71,7 +71,7 @@ autopilot.
 | NFR-4 Safety | Car stops on exit, error, lost lane (after timeout) and stream loss (dead-man switch after 0.5 s without a new command); the autopilot never reverses (reverse only by hand in the cockpit's MANUAL mode, mirrored below 0x80, never below 0x60, cancelled by AUTO / E-STOP / focus loss); stopping twice is harmless | — | FR-6, FR-8, `test_rc_stop_can_be_called_twice`, `test_manual_reverse.py` |
 | NFR-5 Simplicity (KISS) | Install with `pip install -r requirements.txt` (OpenCV, NumPy, imageio-ffmpeg, pytest); no GPU, no ML training data | ≤ 4 dependencies | 4 (imageio-ffmpeg optional) |
 | NFR-6 Modularity (OOP) | Every stage sits behind an abstract interface and is injected into the loop | 4 ABCs | implemented |
-| NFR-7 Testability | Headless automated tests cover every module, including extreme situations | pytest | 752 tests (2 cockpit-window smoke tests need a display); see the [edge-case table](testing_and_benchmark.md#extreme-situations-and-edge-cases) |
+| NFR-7 Testability | Headless automated tests cover every module, including extreme situations | pytest | 761 tests (2 cockpit-window smoke tests need a display); see the [edge-case table](testing_and_benchmark.md#extreme-situations-and-edge-cases) |
 | NFR-8 Portability | Windows / macOS / Linux, Python ≥ 3.9 | — | developed on Windows, Python 3.13 |
 | NFR-9 Reproducibility | Simulator runs and noise are deterministic for a given seed | — | `test_noise_is_reproducible_and_bounded` |
 | NFR-10 Live latency | Low end-to-end video latency on the real car: low-delay decoder, PC frame-in → packet-out under one frame, a changed command sent at once | ~0.2 s video pipeline | ffmpeg pipe / 1-thread OpenCV: ~100 ms glass-to-loop on a local stream (OpenCV default: 615 ms); PC share 8.5 ms median, 15 ms p95 |
@@ -95,7 +95,7 @@ autopilot.
 ## 8. Acceptance criteria
 | # | Criterion | Status |
 |---|---|---|
-| 1 | `python -m pytest` passes | ✅ 752 tests |
+| 1 | `python -m pytest` passes | ✅ 761 tests |
 | 2 | `python main.py benchmark`: every scenario completes ≥ 1 lap in < 60 s with 0 off-track events | ✅ 10 / 10 |
 | 3 | `python main.py video-overlay` on each real video: `original.mp4`, `overlay.mp4` and `log.csv` with the same number of frames, mean latency below 40 ms | ✅ all four, 8–9 ms |
 | 4 | Real car: ≥ 1 full lap in < 60 s without leaving the track | ✅ White board: 6 laps in 60 s, between the borders for the whole video. ✅ Easy pink: 4 laps in 60 s; laps 3 and 4 clean, laps 1 and 2 touched the outer line at one corner, and the car ran wide there on lap 5. ⚠️ Hard pink: 3 laps in 60 s, but none free of line contact: lap 1 clipped an inner corner, laps 2 and 3 touched the outer line in places, and the car left the lane on lap 4, after 66 s ([framework results](framework_results.md)) |

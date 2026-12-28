@@ -16,8 +16,8 @@ from src.simulation.palette import DEFAULT_PALETTE, PALETTES, Palette
 from src.simulation.track import Track
 
 CAR_IP = "172.16.11.1"
-TRACKS = {"playmat": "Play-mat", "oval": "Oval", "stadium": "Stadium", "bean": "Bean"}
-_TRACK = re.compile(r"^(oval|stadium|bean|playmat|random:\d{1,6})$")
+TRACKS = {"board": "Our track", "playmat": "Play-mat", "oval": "Oval", "stadium": "Stadium", "bean": "Bean"}
+_TRACK = re.compile(r"^(board|oval|stadium|bean|playmat|random:\d{1,6})$")
 SIM_MAX_S = 3600.0
 
 # Our car: its steering trim and controller settings are fixed. The page chooses the speed, and which of
@@ -75,7 +75,7 @@ def test_argv(options: dict) -> List[str]:
 
 
 def sim_options(body: dict, replays_dir: Path) -> dict:
-    track = body.get("track", "playmat")
+    track = body.get("track", "board")
     if not isinstance(track, str) or not _TRACK.match(track):
         raise ValueError("unknown track: choose " + ", ".join(TRACKS) + " or random:<number>")
     noise, duration, seed = body.get("noise", 0), body.get("duration", 600), body.get("seed", 0)

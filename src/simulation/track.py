@@ -4,7 +4,7 @@ Scale matches the real course: a 1:64 toy car on a kids' play-mat whose
 two-lane road is ~11 cm wide (measured from the FPV videos, see
 docs/simulation_review.md).
 
-Ready-made tracks:  ``oval``, ``stadium``, ``bean``, ``playmat``, ``random:<seed>``
+Ready-made tracks:  ``board`` (the track our car raced on), ``oval``, ``stadium``, ``bean``, ``playmat``, ``random:<seed>``
 Custom tracks:      ``Track.from_json("my_track.json")`` with
                     ``{"name": "...", "road_width": 0.11, "kerbs": false, "points": [[x, y], ...]}``
 """
@@ -53,7 +53,7 @@ class Track:
     """A closed track described by its center line."""
 
     def __init__(self, points: np.ndarray, road_width: float = 0.11, name: str = "custom",
-                 spacing: float = 0.005, kerbs: bool = False) -> None:
+                 spacing: float = 0.005, kerbs: bool = False, dash: float = 0.03) -> None:
         points = np.asarray(points, dtype=float)
         if points.ndim != 2 or points.shape[1] != 2 or len(points) < 4:
             raise ValueError("points must be an (N, 2) array with N >= 4")
@@ -62,6 +62,7 @@ class Track:
         self.name = name
         self.road_width = float(road_width)
         self.kerbs = kerbs  # draw red/white kerbs on the outside of sharp curves
+        self.dash = dash    # length of the center dashes and of the gaps between them (m)
         self.points = self._resample(points, spacing)
         seg = np.diff(np.vstack([self.points, self.points[:1]]), axis=0)
         self.seg_len = np.linalg.norm(seg, axis=1)
@@ -155,8 +156,8 @@ class Track:
         if self.kerbs:
             if c.kerb != c.ground:  # a kerb in the ground's colour: a track without kerbs
                 self._draw_kerbs(img, to_px, line, px_per_m, c)
-        # dashed white center line: 3 cm dash, 3 cm gap
-        dash_pts = max(1, int(0.03 / (self.length / len(self.points))))
+        # dashed center line
+        dash_pts = max(1, int(self.dash / (self.length / len(self.points))))
         for start in range(0, len(center), 2 * dash_pts):
             seg = center[start:start + dash_pts]
             if len(seg) > 1:
@@ -271,6 +272,20 @@ class Track:
         return cls(cls._from_segments(segments(back, down))[:-1], road_width, "playmat", kerbs=True)
 
     @classmethod
+    def board(cls) -> "Track":
+        """Our own white board, 100 x 70 cm: the track of the race videos, driven the same way round.
+
+        Measured in a picture stitched from the phone video and straightened to the board's size: every
+        bend is an arc of the same 13.4 cm radius, and the two border lines are 16.2 cm apart (center to
+        center; ``road_width`` is the space between them). Starts halfway down the long straight.
+        """
+        r, short = 0.134, 0.233
+        points = cls._from_segments([("S", 2 * r), ("L", r, 90), ("S", short), ("L", r, 180), ("R", r, 180),
+                                     ("L", r, 180), ("S", short), ("L", r, 90), ("S", 2 * r)])
+        down = np.column_stack([points[:, 1], -points[:, 0]])  # drawn heading east, driven heading down
+        return cls(down[:-1], 0.156, "board", dash=0.018)
+
+    @classmethod
     def from_json(cls, path: str) -> "Track":
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         return cls(np.array(data["points"]), data.get("road_width", 0.11), data.get("name", Path(path).stem),
@@ -289,7 +304,7 @@ class Track:
         if name.startswith("random"):
             seed = int(name.split(":", 1)[1]) if ":" in name else 0
             return cls.random(seed)
-        presets = {"oval": cls.oval, "stadium": cls.stadium, "bean": cls.bean, "playmat": cls.playmat}
+        presets = {"board": cls.board, "oval": cls.oval, "stadium": cls.stadium, "bean": cls.bean, "playmat": cls.playmat}
         if name not in presets:
             raise ValueError(f"unknown track '{name}', choose from {sorted(presets)} or random:<seed>")
         return presets[name]()

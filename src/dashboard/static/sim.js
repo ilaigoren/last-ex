@@ -4,11 +4,11 @@ import { CockpitView, drive, endSession, startSession } from "./cockpit.js";
 import { TrackMap } from "./instruments.js";
 
 const PARTS = [["road", "Road"], ["line", "Lines"], ["ground", "Ground"], ["patch", "Patches"], ["kerb", "Kerbs"], ["floor", "Floor"], ["wall", "Wall"]];
-let setup, view, track, big, small, colors, paletteId, sees = false, lastEnded = null, sendTimer = null;
+let setup, view, track, big, small, colors, paletteId, sees = false, thumbs = [], lastEnded = null, sendTimer = null;
 
 const store = { get() { try { return JSON.parse(localStorage.getItem("sim-colours-2")) || {}; } catch (_) { return {}; } }, set() { try { localStorage.setItem("sim-colours-2", JSON.stringify({ id: paletteId, colors, sees })); } catch (_) { /* private window */ } } };
 
-function paintMaps() { big.set(track, colors); small.set(drive.live && drive.is("sim") ? drive.session.about.outline : track, colors); }
+function paintMaps() { thumbs.forEach(([map, t]) => map.set(t, colors)); big.set(track, colors); small.set(drive.live && drive.is("sim") ? drive.session.about.outline : track, colors); }
 
 function changed() {
   store.set(); renderColours(); paintMaps();
@@ -23,10 +23,11 @@ function renderColours() {
 }
 
 function renderTracks() {
+  thumbs = [];
   $("#sim-tracks").replaceChildren(...setup.tracks.map((t) => {
     const map = new TrackMap();
     const b = el("button", { class: "track-choice", "aria-pressed": String(t.id === track.id || t.track === track.track), onclick: () => { track = t; renderTracks(); paintMaps(); } }, map.node, el("span", { text: t.label }));
-    requestAnimationFrame(() => map.set(t, colors));
+    thumbs.push([map, t]); requestAnimationFrame(() => map.set(t, colors));
     return b;
   }), el("button", { class: "track-choice shuffle", "aria-pressed": String(track.track.startsWith("random")), onclick: shuffle }, el("span", { class: "dice", text: "?" }), el("span", { text: "New random track" })));
 }

@@ -3,9 +3,14 @@
 import numpy as np
 import pytest
 
+from src.actuators.actuators import ByteMappedSimActuator
+from src.control.pid_controller import PIDController
+from src.engine.autonomous_loop import AutonomousLoop
 from src.engine.benchmark import Scenario, make_simulator
+from src.io.video_sources import SimVideoSource
 from src.simulation.palette import DEFAULT_PALETTE, PALETTES, ColorSimulator, Palette, mat_palette
 from src.simulation.track import Track, TrackColors
+from src.vision.cv_lane_detector import CVLaneDetector, LaneDetectorConfig
 
 
 @pytest.mark.parametrize("noise", [0.0, 1.0])
@@ -33,6 +38,23 @@ def test_the_camera_can_be_shown_the_colours_and_shown_the_mat_again():
     assert road[2] > 200 and road[1] < 180
     sim.paint(mat_palette(), camera_sees=True)
     assert np.array_equal(sim.render(), mat)
+
+
+@pytest.mark.parametrize("name", list(PALETTES))
+def test_our_own_track_is_driven_cleanly_in_every_colour(name):
+    """As on the website: with any skin; and in the real tracks' colours also when the camera sees them.
+    White is the hard one for the camera (white road, white surroundings): clean up to 0xE0, not at 0xFF."""
+    for camera_sees in [False] + [True] * (name in ("mat", "white", "pink")):
+        palette = PALETTES[name][1]
+        sim = ColorSimulator(Track.board())
+        sim.paint(palette, camera_sees=camera_sees)
+        detector = CVLaneDetector(LaneDetectorConfig().with_theme(palette.theme if camera_sees else "dark"))
+        actuator = ByteMappedSimActuator(sim)
+        if camera_sees and name == "white":
+            actuator.set_throttle_range(max_throttle=0xE0)
+        AutonomousLoop(source=SimVideoSource(sim, duration_s=16), detector=detector, controller=PIDController(),
+                       actuator=actuator).run()
+        assert sim.stats.clean_laps == sim.stats.laps >= 2 and sim.stats.off_track_events == 0
 
 
 def test_palettes_are_checked_and_the_mats_colours_are_the_default():

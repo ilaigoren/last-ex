@@ -85,7 +85,7 @@ DEFAULT_PALETTE = "pink"
 PALETTES: Dict[str, Tuple[str, Palette]] = {
     "pink": ("Pink track", Palette("#e57fa9", "#1c1a1f", "#e57fa9", "#e57fa9", "#e57fa9", "#8d918f", "#d9dad6", "pink")),
     "mat": ("Play-mat", mat_palette()),
-    "white": ("White board", Palette("#e9e9e5", "#191919", "#7f807c", "#72736f", "#3a3a3a", "#b9b2a4", "#dcdcd8", "light")),
+    "white": ("White board", Palette("#e9e9e5", "#191919", "#e9e9e5", "#e9e9e5", "#e9e9e5", "#8d857c", "#dcdcd8", "light")),
     "night": ("Night city", Palette("#17182b", "#ffd84a", "#0d2a3a", "#12465a", "#ff4f6d", "#0a0d18", "#1b1f3a")),
     "desert": ("Desert", Palette("#5b4a42", "#fff3d6", "#d99a5b", "#b9713d", "#a83a2a", "#c98a52", "#f3cfa2")),
     "winter": ("Winter", Palette("#4a5a6e", "#ffffff", "#e4edf4", "#b5d0de", "#2f7fb8", "#c3cfd8", "#cfe0ec")),

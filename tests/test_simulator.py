@@ -16,11 +16,11 @@ def drive(sim, cmd, seconds, dt=0.04):
         sim.step(dt)
 
 
-@pytest.mark.parametrize("name", ["oval", "stadium", "bean", "playmat", "random:5"])
+@pytest.mark.parametrize("name", ["board", "oval", "stadium", "bean", "playmat", "random:5"])
 def test_tracks_are_closed_and_drivable(name):
     track = Track.by_name(name)
     assert 2.0 < track.length < 12.0  # a play-mat sized track
-    assert track.min_turn_radius() > 0.15  # the car's own minimum radius is ~0.09 m
+    assert track.min_turn_radius() > 0.13  # the car's own minimum radius is ~0.09 m
     assert np.linalg.norm(track.points[0] - track.points[-1]) < 0.05
 
 
@@ -29,6 +29,17 @@ def test_playmat_has_sharp_turns_in_both_directions():
     left, right = track.turn_angles_deg(min_curvature=1 / 0.35)
     assert left > 360 and right > 200  # four 90 deg lefts + a left hairpin; a right hairpin + chicane
     assert track.min_turn_radius() == pytest.approx(0.22, abs=0.01)  # the two hairpins
+    assert np.linalg.norm(track.points[0] - track.points[-1]) < 0.01  # closes exactly
+
+
+def test_board_is_our_own_white_board():
+    """100 x 70 cm, traced from the race video: every bend has a 13.4 cm radius; driven counter-clockwise."""
+    track = Track.by_name("board")
+    outer = np.ptp(track.points, axis=0) + track.road_width
+    assert outer[0] < 0.70 and 0.90 < outer[1] < 1.00  # the whole road fits on the board
+    assert track.min_turn_radius() == pytest.approx(0.134, abs=0.005)
+    left, right = track.turn_angles_deg(min_curvature=1 / 0.2)
+    assert left == pytest.approx(540, abs=10) and right == pytest.approx(180, abs=10)
     assert np.linalg.norm(track.points[0] - track.points[-1]) < 0.01  # closes exactly
 
 

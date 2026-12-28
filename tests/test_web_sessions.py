@@ -345,6 +345,7 @@ def test_the_page_offers_every_track_colour_the_car_can_use():
 def test_setup_lists_everything_the_page_offers(web):
     setup = web.json("GET", "/api/setup")[1]
     assert setup["car"]["speed"] == {"min": 0x92, "max": 0x93} and len(setup["sim"]["tracks"][0]["points"]) > 100
+    assert [t["track"] for t in setup["sim"]["tracks"]] == ["board", "playmat", "oval", "stadium", "bean"]
     first = setup["sim"]["palettes"][0]  # what the page starts with: our real track, pink with black lines
     assert first["id"] == "pink" and (first["colors"]["road"], first["colors"]["line"]) == ("#e57fa9", "#1c1a1f")
     assert web.json("GET", "/api/track?name=random:7")[1]["track"] == "random:7"

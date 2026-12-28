@@ -6,7 +6,7 @@ lane, and sends the steering and speed back to the car. Nobody touches the contr
 ![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)
 ![OpenCV](https://img.shields.io/badge/OpenCV-4.8%2B-5C3EE8?logo=opencv&logoColor=white)
 ![NumPy](https://img.shields.io/badge/NumPy-1.24%2B-013243?logo=numpy&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-752%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-761%20passing-brightgreen)
 ![Benchmark](https://img.shields.io/badge/benchmark-10%2F10%20passing-brightgreen)
 
 **Contents:** [The problem](#-the-problem) · [The car in action](#-the-car-in-action) ·
@@ -91,7 +91,7 @@ It opens http://localhost:8000. Stop it with Ctrl+C.
 | Tab | What it does |
 |---|---|
 | **Real Car** | One panel: choose the track (**Pink**, **White** or **Navy**), set the top and lowest speed, connect. Then switch between **Automatic** and **Manual**, change the speed while driving, and stop with the red button. Our car's steering trim and `hold.json` are already set. *Check without driving* holds the **rehearsal** (drive on the video of an earlier run; nothing is sent to the car) and the **hardware self-test**. |
-| **Simulator** | Drive, or let it drive, on five kinds of track. It opens as our real track, a **pink surface with black lines**; change any colour while it runs. |
+| **Simulator** | Drive, or let it drive, on six kinds of track. It opens on **our own track**, the 100 × 70 cm board of the white race video, drawn in pink; change any colour while it runs. |
 | **Video Overlay** | Upload any video filmed from the car's height and watch the lane being drawn on it, from ¼× to full speed. The video stays on your computer (`outputs/replays/`). |
 | **Runs** | Browse the recordings frame by frame, with charts, events, notes and a synced phone video. Tick two to compare them. |
 
@@ -105,7 +105,7 @@ It opens http://localhost:8000. Stop it with Ctrl+C.
 - One browser tab or phone has the controls. Others can watch, stop the car or take over.
 - The website runs the same `main.py live` as the terminal: same lane detector, controller and limits.
 
-**🎨 Simulator colours** are only for you: the car's camera keeps seeing the navy play-mat. Tick *The car's camera sees these colours too* to test the lane detector on them. It knows navy, white and pink tracks; on a red road, for example, it finds no lane.
+**🎨 Simulator colours** are only for you: the car's camera keeps seeing the navy play-mat. Tick *The car's camera sees these colours too* to test the lane detector on them. It knows navy, white and pink tracks; on a red road, for example, it finds no lane. On our track in white, keep the top speed at `0xE0` or less: at full speed the simulated car leaves the road.
 
 ### 📱 From your phone
 
@@ -168,7 +168,7 @@ python main.py live --track-theme light --gui --max-throttle 0x95 --steer-center
 ```bash
 pip install -r requirements.txt
 python main.py dashboard --port 8000 --open     # the website
-python -m pytest                                # 752 tests, about 4 min
+python -m pytest                                # 761 tests, about 4 min
 ```
 
 No car is needed: start with the **Simulator** tab, or upload a video in **Video Overlay**.
@@ -241,7 +241,7 @@ The website covers daily use. Every part also runs from the terminal; `benchmark
 
 `--gui` (`live`, `simulate`) opens a desktop window with the same controls as the website. There **+ / −** change the top speed by 2 bytes. Reverse is only possible by hand, never in automatic mode.
 
-**Tracks** (`simulate`, `benchmark --tracks`): `oval`, `stadium`, `bean`, `playmat`, `random:<seed>`, or a `track.json`. `playmat` copies the real mat. It has an outer loop, a right/left chicane, an inner S of a 180° **left** and a 180° **right** hairpin (22 cm radius), and red/white kerbs. It is the only preset with sharp right turns.
+**Tracks** (`simulate`, `benchmark --tracks`): `board`, `oval`, `stadium`, `bean`, `playmat`, `random:<seed>`, or a `track.json`. `board` is our own white board, [measured from the race video](docs/simulation_review.md#our-own-track). `playmat` copies the real mat. It has an outer loop, a right/left chicane, an inner S of a 180° **left** and a 180° **right** hairpin (22 cm radius), and red/white kerbs. `board` and `playmat` are the only presets with sharp right turns.
 
 **Track theme** (`video-overlay`, `live`, `calibrate`): `--track-theme auto | dark | light | pink`.
 - `dark`: navy road, **white** dashed center line (the original play-mat, `videos/2026…mp4`).
@@ -366,7 +366,7 @@ src/
 ├── ui/                            manual / automatic control (cockpit.py) + the --gui desktop window
 ├── runs/                          run archive: run_meta.json, KPIs / events, Markdown summary
 └── dashboard/                     the Web Control Center: server, driving sessions (worker.py), pages (static/)
-tests/                             752 tests (pytest)
+tests/                             761 tests (pytest)
 docs/                              the documents listed below, and media/ with the three demo videos
 videos/                            real FPV course videos
 outputs/                           runs/ (every real race), benchmark/, laps/, video_1–4/, sim_playmat/, tuned PID
@@ -381,7 +381,7 @@ reference/my-car-control-master/   course starter code (car protocol reference)
 
 ## 📚 Testing & documentation
 
-`python -m pytest` runs 752 tests in about 4 minutes, with no car or GPU. They cover vision, control, logging, the simulator, end-to-end races, live-mode safety, the website and its controls, video upload and [extreme situations](docs/testing_and_benchmark.md#extreme-situations-and-edge-cases): a dead camera, damaged files, heavy noise, nonsense input. All are headless except two short tests of the desktop window, which are skipped where Tk has no display.
+`python -m pytest` runs 761 tests in about 4 minutes, with no car or GPU. They cover vision, control, logging, the simulator, end-to-end races, live-mode safety, the website and its controls, video upload and [extreme situations](docs/testing_and_benchmark.md#extreme-situations-and-edge-cases): a dead camera, damaged files, heavy noise, nonsense input. All are headless except two short tests of the desktop window, which are skipped where Tk has no display.
 
 | Document | Contents |
 |---|---|
