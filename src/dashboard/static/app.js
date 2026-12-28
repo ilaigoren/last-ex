@@ -5,6 +5,7 @@ import { car } from "./car.js";
 import { sim } from "./sim.js";
 import { overlay } from "./overlay.js";
 import { runs } from "./runs.js";
+import { letIn, phoneButton, stillLetIn } from "./phone.js";
 
 const PAGES = { car: { title: "Real car" }, sim: { title: "Simulator", shown: () => sim.shown() }, overlay: { title: "Video overlay", shown: () => overlay.shown() }, runs: { title: "Runs", shown: (id) => runs.shown(id) } };
 
@@ -20,6 +21,7 @@ function route() {
   document.title = `${PAGES[page].title} - Race control`;
   document.body.dataset.page = page;
   if (PAGES[page].shown) PAGES[page].shown(id ? decodeURIComponent(id) : null);
+  $("main").scrollTop = 0;
   header();
 }
 
@@ -36,11 +38,13 @@ function header() {
 }
 
 (async function boot() {
+  const lost = (e) => toast(`The website's program does not answer: ${e.message}`, true);
+  try { phoneButton(await letIn()); } catch (e) { lost(e); return; }
   overlay.init(); runs.init();
   $("#live-stop").addEventListener("click", () => drive.send({ t: "estop" }));
   wireKeys();
   drive.listeners.add(header);
-  try { sim.init(await car.init()); } catch (e) { toast(`The website's program does not answer: ${e.message}`, true); return; }
-  drive.connect();
+  try { sim.init(await car.init()); } catch (e) { lost(e); return; }
+  drive.connect(stillLetIn);
   window.addEventListener("hashchange", route); route();
 })();

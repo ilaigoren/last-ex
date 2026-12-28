@@ -6,7 +6,7 @@ lane, and sends the steering and speed back to the car. Nobody touches the contr
 ![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)
 ![OpenCV](https://img.shields.io/badge/OpenCV-4.8%2B-5C3EE8?logo=opencv&logoColor=white)
 ![NumPy](https://img.shields.io/badge/NumPy-1.24%2B-013243?logo=numpy&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-734%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-752%20passing-brightgreen)
 ![Benchmark](https://img.shields.io/badge/benchmark-10%2F10%20passing-brightgreen)
 
 **Contents:** [The problem](#-the-problem) · [The car in action](#-the-car-in-action) ·
@@ -73,7 +73,7 @@ touches the outer line there on laps 1 and 2, and runs wide on lap 5, 53 s in, w
 
 ▶️ [Play the full video](docs/media/white_track_side_by_side.mp4) · [recording of this run](outputs/runs/2026-12-28_18-55-34_light_0x95)
 
-Our best run: 7 laps in a row, 6 of them within the minute, all between 8.5 and 9.2 s. The car stays between the borders for the whole
+**Our demo in class**, and our best run: 7 laps in a row, 6 of them within the minute, all between 8.5 and 9.2 s. The car stays between the borders for the whole
 video, and we stopped it by hand.
 
 The full analysis, lap by lap: **[docs/framework_results.md](docs/framework_results.md)**.
@@ -102,10 +102,27 @@ It opens http://localhost:8000. Stop it with Ctrl+C.
 **🛑 Safety**
 - The car stands still until you choose Automatic or press a drive key.
 - It stops by itself if the page is closed or freezes, if the website crashes, or if the video stops.
-- One browser tab has the controls. Others can watch, stop the car or take over.
+- One browser tab or phone has the controls. Others can watch, stop the car or take over.
 - The website runs the same `main.py live` as the terminal: same lane detector, controller and limits.
 
 **🎨 Simulator colours** are only for you: the car's camera keeps seeing the navy play-mat. Tick *The car's camera sees these colours too* to test the lane detector on them. It knows navy, white and pink tracks; on a red road, for example, it finds no lane.
+
+### 📱 From your phone
+
+Everything above also works in the browser of a phone. There is no app to install and no internet is needed.
+
+```bash
+python main.py dashboard --phone --open
+```
+
+1. Connect the phone to the **same Wi-Fi as the computer**. To drive the real car, that is the car's Wi-Fi.
+2. Press **Use a phone** on the computer and scan the QR code, or type the address and the six-digit code by hand.
+3. Drive: the picture, Automatic, Stop and the drive buttons fit on one screen.
+
+- **The page does not open?** Allow Python in the Windows Firewall window that appears the first time (private *and* public networks),
+  and switch off mobile data on the phone. Some Wi-Fi networks keep devices apart; then use another network or the computer.
+- **Who gets in:** only phones that gave the code, which is new each time the website starts. Without `--phone` no other device can connect at all.
+- **The computer keeps doing the work.** The phone shows the page and sends the buttons. If it locks or loses the Wi-Fi, the car stops by itself.
 
 <details>
 <summary><b>Repeat a race</b>: the exact speeds and terminal commands</summary>
@@ -142,15 +159,16 @@ python main.py live --track-theme light --gui --max-throttle 0x95 --steer-center
 | 7 | Training and benchmark, in simulation and on real videos | [Training, benchmark and testing, sections 1–3](docs/testing_and_benchmark.md) |
 | 8 | Testing strategy and edge cases | [Section 4 of the same document](docs/testing_and_benchmark.md#4-testing-strategy) |
 | 9 | Races, all recorded: original, overlay, CSV | [outputs/runs/](outputs/runs) (80 runs) · [framework results, section 6](docs/framework_results.md#6-every-race-is-recorded) |
-| 10 | Recorded demo | [The car in action](#-the-car-in-action) · [how to repeat it](docs/framework_results.md#the-recorded-demo) |
+| 10 | Recorded demo in class | [White board video](docs/media/white_track_side_by_side.mp4) · [all three runs](#-the-car-in-action) · [how to repeat it](docs/framework_results.md#the-recorded-demo) |
 | 11 | Conclusions | [Framework results, section 7](docs/framework_results.md#7-conclusions) |
+| – | Requirement: a simple smartphone app (web-based) | [From your phone](#-from-your-phone) |
 
 ## 🚀 Quickstart
 
 ```bash
 pip install -r requirements.txt
 python main.py dashboard --port 8000 --open     # the website
-python -m pytest                                # 734 tests, about 4 min
+python -m pytest                                # 752 tests, about 4 min
 ```
 
 No car is needed: start with the **Simulator** tab, or upload a video in **Video Overlay**.
@@ -348,7 +366,7 @@ src/
 ├── ui/                            manual / automatic control (cockpit.py) + the --gui desktop window
 ├── runs/                          run archive: run_meta.json, KPIs / events, Markdown summary
 └── dashboard/                     the Web Control Center: server, driving sessions (worker.py), pages (static/)
-tests/                             734 tests (pytest)
+tests/                             752 tests (pytest)
 docs/                              the documents listed below, and media/ with the three demo videos
 videos/                            real FPV course videos
 outputs/                           runs/ (every real race), benchmark/, laps/, video_1–4/, sim_playmat/, tuned PID
@@ -363,7 +381,7 @@ reference/my-car-control-master/   course starter code (car protocol reference)
 
 ## 📚 Testing & documentation
 
-`python -m pytest` runs 734 tests in about 4 minutes, with no car or GPU. They cover vision, control, logging, the simulator, end-to-end races, live-mode safety, the website and its controls, video upload and [extreme situations](docs/testing_and_benchmark.md#extreme-situations-and-edge-cases): a dead camera, damaged files, heavy noise, nonsense input. All are headless except two short tests of the desktop window, which are skipped where Tk has no display.
+`python -m pytest` runs 752 tests in about 4 minutes, with no car or GPU. They cover vision, control, logging, the simulator, end-to-end races, live-mode safety, the website and its controls, video upload and [extreme situations](docs/testing_and_benchmark.md#extreme-situations-and-edge-cases): a dead camera, damaged files, heavy noise, nonsense input. All are headless except two short tests of the desktop window, which are skipped where Tk has no display.
 
 | Document | Contents |
 |---|---|

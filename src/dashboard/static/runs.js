@@ -179,6 +179,7 @@ async function selectRun(id, startFrame = 0) {
   S.fps = tel.fps || detail.fps || 25; S.rows = tel.rows;
   S.frame = Math.max(0, Math.min(startFrame, Math.max(0, S.rows - 1)));
   $("#empty-state").hidden = true; $("#run-view").hidden = false;
+  if (matchMedia("(max-width: 900px)").matches) $(".run-main").scrollIntoView();  // the list is above it, not beside it
   renderHeader(); renderKpis(); renderDetails(); renderNotes(); renderEventFilter(); renderEvents();
   buildCharts();
   const videos = detail.videos;

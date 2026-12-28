@@ -60,6 +60,7 @@ autopilot.
 | FR-23 | Score real driving: count laps from a top-down video, and report detection, latency, throttle and frame synchronisation for every archived run. | `test_real_benchmark.py` |
 | FR-24 | One website for everything, usable without internet: drive the real car (automatic, manual, stop, speed), drive the simulator with selectable colours, watch the overlay being drawn on an uploaded video, and review the runs. The driving code is the one `live` uses. | `test_web_sessions.py`, `test_palette.py` |
 | FR-25 | Driving from the website fails safe: a page that closes or stops answering stops the car, and so does the end of the web server. | `test_web_sessions.py` |
+| FR-26 | Smartphone web app: the same website opens in a phone's browser on the same Wi-Fi, without installing anything and without internet, and can drive, stop, upload a video and review runs. It is off unless started with `--phone`. A phone is let in by a QR code or a six-digit code that is new at every start; five wrong codes cause a 30 s pause. | `test_phone_access.py`; every page checked in a browser at 390 px width |
 
 ## 5. Non-functional requirements
 | ID | Requirement | Target | Status |
@@ -70,7 +71,7 @@ autopilot.
 | NFR-4 Safety | Car stops on exit, error, lost lane (after timeout) and stream loss (dead-man switch after 0.5 s without a new command); the autopilot never reverses (reverse only by hand in the cockpit's MANUAL mode, mirrored below 0x80, never below 0x60, cancelled by AUTO / E-STOP / focus loss); stopping twice is harmless | — | FR-6, FR-8, `test_rc_stop_can_be_called_twice`, `test_manual_reverse.py` |
 | NFR-5 Simplicity (KISS) | Install with `pip install -r requirements.txt` (OpenCV, NumPy, imageio-ffmpeg, pytest); no GPU, no ML training data | ≤ 4 dependencies | 4 (imageio-ffmpeg optional) |
 | NFR-6 Modularity (OOP) | Every stage sits behind an abstract interface and is injected into the loop | 4 ABCs | implemented |
-| NFR-7 Testability | Headless automated tests cover every module, including extreme situations | pytest | 734 tests (2 cockpit-window smoke tests need a display); see the [edge-case table](testing_and_benchmark.md#extreme-situations-and-edge-cases) |
+| NFR-7 Testability | Headless automated tests cover every module, including extreme situations | pytest | 752 tests (2 cockpit-window smoke tests need a display); see the [edge-case table](testing_and_benchmark.md#extreme-situations-and-edge-cases) |
 | NFR-8 Portability | Windows / macOS / Linux, Python ≥ 3.9 | — | developed on Windows, Python 3.13 |
 | NFR-9 Reproducibility | Simulator runs and noise are deterministic for a given seed | — | `test_noise_is_reproducible_and_bounded` |
 | NFR-10 Live latency | Low end-to-end video latency on the real car: low-delay decoder, PC frame-in → packet-out under one frame, a changed command sent at once | ~0.2 s video pipeline | ffmpeg pipe / 1-thread OpenCV: ~100 ms glass-to-loop on a local stream (OpenCV default: 615 ms); PC share 8.5 ms median, 15 ms p95 |
@@ -81,6 +82,8 @@ autopilot.
   where `SS` = steering (0x40 = Wheel 0 % … 0x80 = 50 % … 0xC0 = 100 %), `TT` = throttle (0x80 = stop, higher = forward),
   `CC` = SS ^ TT ^ byte 11.
 * **Files:** `.mp4` input; `.mp4` output as H.264 ≤ 960 px wide via `imageio-ffmpeg` (OpenCV `mp4v` fallback), `log.csv`, `benchmark.json/.csv`, `tuned_pid.json`.
+* **Website:** HTTP on port 8000, for this computer only by default. With `--phone`, also for other devices on the same Wi-Fi, once they
+  have given the code. The connection is not encrypted, so use a Wi-Fi network you trust.
 
 ## 7. Constraints and assumptions
 * The track is a dark road with white markings (the course videos, `dark` theme), a white board with black lines
@@ -92,7 +95,7 @@ autopilot.
 ## 8. Acceptance criteria
 | # | Criterion | Status |
 |---|---|---|
-| 1 | `python -m pytest` passes | ✅ 734 tests |
+| 1 | `python -m pytest` passes | ✅ 752 tests |
 | 2 | `python main.py benchmark`: every scenario completes ≥ 1 lap in < 60 s with 0 off-track events | ✅ 10 / 10 |
 | 3 | `python main.py video-overlay` on each real video: `original.mp4`, `overlay.mp4` and `log.csv` with the same number of frames, mean latency below 40 ms | ✅ all four, 8–9 ms |
 | 4 | Real car: ≥ 1 full lap in < 60 s without leaving the track | ✅ White board: 6 laps in 60 s, between the borders for the whole video. ✅ Easy pink: 4 laps in 60 s; laps 3 and 4 clean, laps 1 and 2 touched the outer line at one corner, and the car ran wide there on lap 5. ⚠️ Hard pink: 3 laps in 60 s, but none free of line contact: lap 1 clipped an inner corner, laps 2 and 3 touched the outer line in places, and the car left the lane on lap 4, after 66 s ([framework results](framework_results.md)) |

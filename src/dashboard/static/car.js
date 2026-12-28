@@ -20,7 +20,7 @@ async function go(kind, extra = {}) {
 function wifi(on) {
   $("#car-wifi").className = "wifi " + (on ? "on" : "off");
   $("#car-wifi").replaceChildren(el("b", { text: on ? "On the car's Wi-Fi" : "Not on the car's Wi-Fi" }),
-    el("span", { text: on ? "Ready to connect to the car." : "Turn the car on, then join its network in Windows. This website keeps working without internet." }));
+    el("span", { text: on ? "Ready to connect to the car." : "Turn the car on, then join its Wi-Fi on the computer. This website keeps working without internet." }));
 }
 
 function health(s, about) {

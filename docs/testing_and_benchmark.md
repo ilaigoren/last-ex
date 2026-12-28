@@ -96,7 +96,7 @@ frames ([results summary](results_summary.md#2-real-fpv-videos-python-mainpy-vid
 
 ## 4. Testing strategy
 
-`python -m pytest` runs **734 tests** in about 4 minutes. No car, graphics card or internet is needed.
+`python -m pytest` runs **752 tests** in about 4 minutes. No car, graphics card or internet is needed.
 
 We test at five levels. The lower ones are fast and point to the exact fault; the higher ones show that the whole system works.
 
@@ -147,6 +147,7 @@ lost.**
 | Upload cancelled, server restarted during a job | Nothing left behind, shown as interrupted | `test_replay_upload.py` |
 | Upload names or ids that point to other folders, requests from other web sites | Refused | `test_replay_upload.py`, `test_dashboard_server.py` |
 | Driving from the website: the page freezes or closes, or the web server dies | Keys released, Automatic stopped, stop + center sent, recording saved | `test_web_sessions.py` |
+| A device without the code, wrong codes one after another, a foreign web site | Nothing is shown and nothing can be driven; guessing is slowed down | `test_phone_access.py` |
 | **Simulator and scoring** | | |
 | Car placed far off the track | Stops, does not wander | `test_edge_cases.py::test_a_car_that_starts_far_off…` |
 | Driving backwards, standing on the finish line | Not counted as laps | `test_simulator.py`, `test_real_benchmark.py` |
@@ -161,7 +162,7 @@ lost.**
 | Real car and safety | `test_live_real_car.py`, `test_live_safety.py`, `test_live_latency.py`, `test_cockpit.py`, `test_manual_reverse.py` |
 | Simulator and complete races | `test_simulator.py`, `test_integration_loop.py`, `test_edge_cases.py` |
 | Videos, CSV and overlay | `test_data_logger.py`, `test_video_writer.py`, `test_border_stabilizer.py` |
-| Run archive, website, upload, scoring | `test_run_archive.py`, `test_dashboard_server.py`, `test_web_sessions.py`, `test_palette.py`, `test_replay_upload.py`, `test_real_benchmark.py` |
+| Run archive, website, upload, scoring | `test_run_archive.py`, `test_dashboard_server.py`, `test_web_sessions.py`, `test_phone_access.py`, `test_palette.py`, `test_replay_upload.py`, `test_real_benchmark.py` |
 
 A few tests check that a frame is processed in time. They can fail while the computer is busy with something else; run them again
 on their own. Two tests open the cockpit window and are skipped on a computer without a display.

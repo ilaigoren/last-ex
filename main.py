@@ -637,8 +637,8 @@ def cmd_live(args: argparse.Namespace) -> None:
 def cmd_dashboard(args: argparse.Namespace) -> None:
     from src.dashboard.server import serve  # http.server only when asked for
     try:
-        serve(host=args.host, port=args.port, runs_dir=Path(args.runs_dir), live_dir=Path(args.live_dir),
-              open_browser=args.open, verbose=args.verbose)
+        serve(host="0.0.0.0" if args.phone else args.host, port=args.port,
+              runs_dir=Path(args.runs_dir), live_dir=Path(args.live_dir), open_browser=args.open, verbose=args.verbose)
     except OSError as exc:  # e.g. the port is taken
         raise ConnectionError(f"cannot listen on {args.host}:{args.port} ({exc}); try another --port") from exc
 
@@ -789,8 +789,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     d = sub.add_parser("dashboard", help="local web dashboard: archived live runs, synced videos and telemetry")
     d.add_argument("--port", type=int, default=8000)
+    d.add_argument("--phone", action="store_true",
+                   help="also let phones on the same Wi-Fi in, with a QR code or a six-digit code")
     d.add_argument("--host", default="127.0.0.1",
-                   help="address to listen on (default 127.0.0.1 = this computer only)")
+                   help="listen on this address only (default 127.0.0.1 = this computer; --phone = every network)")
     d.add_argument("--runs-dir", default=str(RUNS_DIR))
     d.add_argument("--live-dir", default=str(LIVE_DIR),
                    help="a session here that is not in the archive is shown and can be imported")

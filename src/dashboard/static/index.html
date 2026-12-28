@@ -16,6 +16,7 @@
     <a href="#/overlay" data-page="overlay">Video overlay</a>
     <a href="#/runs" data-page="runs">Runs</a>
   </nav>
+  <button id="phone-open" hidden>Use a phone</button>
   <div id="live-bar" class="live-bar" hidden>
     <a id="live-open" href="#/car"><span id="live-text"></span></a>
     <button id="live-stop" class="estop small">Stop</button>
@@ -25,6 +26,17 @@
 <div id="road" class="road" aria-hidden="true"></div>
 
 <main>
+<!-- ================================================================ a phone that is not let in yet -->
+<section id="page-pair" class="page" hidden>
+  <form id="pair-form" class="pair panel">
+    <h1>Connect this phone</h1>
+    <p>Enter the six digits shown on the computer: press <b>Use a phone</b> there.</p>
+    <input id="pair-code" type="text" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" required aria-label="Six-digit code">
+    <p id="pair-error" class="form-error" role="alert" hidden></p>
+    <button class="primary big">Connect</button>
+  </form>
+</section>
+
 <!-- ================================================================ real car -->
 <section id="page-car" class="page" hidden>
   <div id="car-busy" class="notice" hidden><div><b>The simulator is running</b><span>The car needs the whole computer. End the simulator session to drive it.</span></div><button id="car-end-sim">End simulator session</button></div>
@@ -201,6 +213,7 @@
 </main>
 
 <dialog id="compare-dialog" class="wide"><div class="row spread"><h1>Compare runs</h1><button id="compare-close">Close</button></div><div class="table-scroll tall"><table id="compare-table" class="compare"></table></div></dialog>
+<dialog id="phone-dialog"><div class="row spread"><h1>Use a phone</h1><button id="phone-close">Close</button></div><div id="phone-info" class="column"></div></dialog>
 <div id="toast" class="toast" role="status" hidden></div>
 <script type="module" src="/static/app.js"></script>
 </body>

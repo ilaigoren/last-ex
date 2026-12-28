@@ -42,7 +42,7 @@ python main.py live --track-theme light --gui --max-throttle 0x95 --steer-center
 |---|---|---|---|---|---|---|---|
 | Time (s) | 8.86 | 8.54 | 9.07 | 8.91 | 9.17 | 9.14 | 8.67 |
 
-This is our best run. The lap times differ by only 0.6 s, so the car repeats nearly the same line every time. The curves of this
+This is the run we demonstrated **in class**, and our best one. The lap times differ by only 0.6 s, so the car repeats nearly the same line every time. The curves of this
 board are long arcs rather than tight corners, which leaves the car room to turn. It stayed between the borders for the whole
 video, and we stopped the run by hand.
 
@@ -163,7 +163,9 @@ so these percentages are lower than in the demo videos.
 
 ### The recorded demo
 
-The three runs in [section 2](#2-the-three-demo-runs) are the recorded demo. To repeat it live, use the
+**The demo in class** is the [white board run](#21-white-board) of 28 December 2026: 7 laps in a row without leaving the lane, 6 of them
+within one minute ([video](media/white_track_side_by_side.mp4)). The two pink runs in [section 2](#2-the-three-demo-runs) show the harder
+courses. To repeat any of them live, use the
 [Web Control Center](../README.md#-web-control-center):
 
 1. Turn on the car and join its WiFi. Start the website with `python main.py dashboard --open`.
@@ -172,6 +174,8 @@ The three runs in [section 2](#2-the-three-demo-runs) are the recorded demo. To 
    range in [section 1](#1-results-in-one-table).
 4. Press **Connect to the car**. The car stands still. Press **Automatic**: from here nobody touches the controls. **Space** is
    the emergency stop.
+   This also works from a phone: start the website with `--phone` and scan the code under **Use a phone**
+   ([how](../README.md#-from-your-phone)).
 5. Press **End session**, then open the recording in **Runs** to replay it next to its measurements.
 
 **From the terminal instead:** run `python main.py live --test-hardware`, then the command for the track from

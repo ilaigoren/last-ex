@@ -61,6 +61,7 @@ progress { accent-color: var(--accent); height: 10px; flex: 1; min-width: 80px; 
 #nav a:hover { color: #fff; } #nav a[aria-current] { color: #fff; border-bottom-color: var(--track); }
 .top :focus-visible { outline-color: var(--track); }
 .live-bar { margin-left: auto; display: flex; gap: 12px; align-items: center; } .live-bar a { color: #fff; }
+#phone-open { margin-left: auto; background: none; color: #fff; border-color: #8d97c9; } #phone-open:not([hidden]) ~ .live-bar { margin-left: 0; }
 .offline { margin-left: auto; background: var(--stop); color: #fff; padding: 5px 12px; border-radius: 6px; }
 .road { height: 12px; flex: none; background: linear-gradient(#fff, #fff) 0 100% / 100% 2px no-repeat, repeating-linear-gradient(90deg, #fff 0 34px, transparent 34px 68px) 0 3px / 68px 3px repeat-x, var(--asphalt); }
 .road.rolling { animation: roll var(--roll, 1s) linear infinite; }
@@ -81,6 +82,10 @@ summary { cursor: pointer; font-family: var(--display); font-size: 17px; } detai
 .form-error { color: var(--bad-text); }
 .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px 20px; } .fields.one { grid-template-columns: 1fr; } .fields.three { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 16px 0; }
 .field { display: flex; flex-direction: column; gap: 4px; justify-content: flex-end; } .field small { display: block; color: var(--ink-2); } .field input[type=checkbox] { align-self: flex-start; }
+
+/* ---------------------------------------------------------------- phone: QR code and code form */
+.pair { max-width: 420px; margin: 24px auto; } #pair-code { font: 600 34px var(--display); letter-spacing: 0.3em; text-align: center; width: 100%; }
+#phone-info { margin-top: 14px; } .qr { align-self: center; width: min(280px, 70vw); } .qr svg { display: block; width: 100%; border-radius: 8px; } .phone-url { overflow-wrap: anywhere; } .phone-code { font-size: 20px; letter-spacing: 0.12em; }
 
 /* ---------------------------------------------------------------- real car, before driving */
 .wifi { padding: 10px 14px 10px 40px; position: relative; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
@@ -158,4 +163,18 @@ dialog { border: 1px solid var(--border); border-radius: 10px; background: var(-
 @media (max-width: 900px) {
   .split, .split.wide-left, .cockpit, .under-grid, .fields.three, .checks-grid { grid-template-columns: minmax(0, 1fr); } .top { padding: 0 14px; gap: 6px 14px; } .page { padding: 16px 14px 32px; } #nav { overflow-x: auto; max-width: 100%; } #nav a { padding: 0 9px; white-space: nowrap; }
   .page.runs { display: block; height: auto; } .run-side { border-right: 0; border-bottom: 1px solid var(--border); max-height: 46vh; } .run-main { padding: 16px 14px; } .tracks { grid-template-columns: repeat(3, 1fr); } .under .facts { grid-template-columns: max-content 1fr; } .stage { max-height: none; }
+}
+/* A phone: the picture, the mode, Stop and the drive buttons fit on one screen; the rest is below them. */
+@media (max-width: 600px) {
+  button, .mode, .step { touch-action: manipulation; } .controls button { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  .hold { touch-action: none; }
+  .brand { display: none; } .top { gap: 0 10px; justify-content: space-between; } #nav { font-size: 16px; } #nav a { padding: 0 8px; } .road { height: 9px; } .live-bar { margin: 0 0 6px; width: 100%; justify-content: space-between; }
+  select, input[type=text], input[type=number], input[type=search], textarea { font-size: 16px; } #pair-code { font-size: 34px; } .track-colour button { min-width: 0; padding: 8px 14px; }
+  .page { padding: 10px 12px 28px; } h1 { font-size: 26px; } .cockpit { gap: 10px; } .stage { min-height: 0; } .lane-strip { height: 40px; } .traces, .keys, .estop small { display: none; }
+  .controls { gap: 8px; } .badge-mode { font-size: 19px; } .mode { padding: 6px 12px; } .controls .pad { order: 1; } .controls .helm { order: 2; } .controls .speeds { order: 3; } .controls .quiet { order: 4; }
+  .pad { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: 56px 56px; } .step { padding: 9px 0; } .speed-set { grid-template-columns: 48px 1fr 48px; }
+  .run-head { flex-direction: column; } .lower { grid-template-columns: minmax(0, 1fr); } .under .facts { grid-template-columns: max-content minmax(0, 1fr); } .transport { position: static; }
+}
+@media (max-width: 950px) and (max-height: 500px) and (orientation: landscape) {
+  .cockpit { grid-template-columns: minmax(0, 1fr) 290px; gap: 12px; } .stage { min-height: 0; max-height: calc(100vh - 120px); } .traces, .keys { display: none; } .controls { gap: 8px; } .controls .pad { order: 1; } .controls .helm { order: 2; } .controls .speeds { order: 3; } .controls .quiet { order: 4; }
 }

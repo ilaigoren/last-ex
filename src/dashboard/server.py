@@ -22,6 +22,9 @@ unarchived ``outputs/live`` session, read-only until imported)::
     GET    /api/runs/<id>                         run_meta.json + files + fps
     GET    /api/runs/<id>/telemetry               per-frame columns + events
     GET    /api/runs/<id>/summary.md              Markdown analysis summary
+    GET    /api/access                            may this device use the website; is it the computer itself
+    POST   /api/pair                              {"code": "123456"} -> the cookie that lets a phone in
+    GET    /api/phone                             the code, addresses and QR codes (this computer only)
     POST   /api/runs/<id>/meta                    {"notes": "...", "tags": [...]}
     GET    /api/runs/<id>/media/<file>            browser playability / transcode progress
     POST   /api/runs/<id>/media/<file>/prepare    start the transcode
@@ -35,12 +38,14 @@ A finished replay is read like a run: ``/api/runs/<id>/...`` also looks in ``out
 
 Requests that change anything must carry ``X-Dashboard: 1`` (a web page elsewhere cannot send it
 without a CORS preflight, which this server never grants), a WebSocket must come from our own page
-(``Origin``), and the ``Host`` header must name this machine when it listens on loopback (no DNS
-rebinding). Driving is refused to every other computer, also when ``--host`` opens the server to them.
+(``Origin``), and the ``Host`` header must be this machine or a plain IP address (no DNS rebinding).
+By default only this computer can connect. With ``--phone`` other devices can too, but every ``/api/`` and
+``/ws/`` address answers them only after they gave the code shown on this computer (access.py).
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import mimetypes
 import re
@@ -55,7 +60,8 @@ from pathlib import Path
 from typing import Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from src.dashboard import setups
+from src.dashboard import qr, setups
+from src.dashboard.access import PhoneAccess, local_addresses
 from src.dashboard.link import WebSocket
 from src.dashboard.media import MediaCache
 from src.dashboard.replays import REPLAYS_DIR, UPLOAD_DIR, ReplayJobs
@@ -72,6 +78,22 @@ MAX_UPLOAD_BYTES = 8 * 1024 ** 3
 MAX_JSON_BYTES = 1024 * 1024
 MAX_DRAIN_BYTES = 512 * 1024 ** 2
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "[::1]", "::1")
+OPEN_TO_ALL = ("/api/access", "/api/pair")  # what a phone needs before it is let in
+
+
+def host_allowed(bound: str, header: Optional[str]) -> bool:
+    """Whether a ``Host`` header can belong to our own page. A foreign domain name that points at this
+    computer (DNS rebinding) is refused; plain addresses are fine once the server listens on the network."""
+    host = (header or "").strip().lower()
+    name = host.split("]")[0] + "]" if host.startswith("[") else host.rsplit(":", 1)[0]
+    if name in LOOPBACK_HOSTS:
+        return True
+    if bound in LOOPBACK_HOSTS:
+        return False
+    try:
+        return bool(ipaddress.ip_address(name.strip("[]")))
+    except ValueError:
+        return name == bound.lower()
 
 
 class ApiError(Exception):
@@ -95,6 +117,7 @@ class DashboardApp:
         self.replays = ReplayJobs(replays_dir)
         self.desk = DriveDesk(on_car=self.replays.hold)
         self.import_lock = threading.Lock()
+        self.access = PhoneAccess()
 
     def close(self) -> None:
         """Stop the car and save its recording before the server goes away."""
@@ -241,6 +264,9 @@ class DashboardApp:
 
 # ------------------------------------------------------------------ HTTP
 _ROUTES = [
+    ("GET", re.compile(r"^/api/access$"), "get_access"),
+    ("POST", re.compile(r"^/api/pair$"), "post_pair"),
+    ("GET", re.compile(r"^/api/phone$"), "get_phone"),
     ("GET", re.compile(r"^/api/setup$"), "get_setup"),
     ("GET", re.compile(r"^/api/track$"), "get_track"),
     ("POST", re.compile(r"^/api/drive/(sim|car|test)$"), "post_drive"),
@@ -317,6 +343,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 raise ApiError(403, "missing X-Dashboard header")
             if method in ("GET", "HEAD") and not path.startswith(("/api/", "/ws/")):
                 return self._static(path, head=method == "HEAD")
+            if path not in OPEN_TO_ALL and not self._let_in():
+                self.close_connection = True
+                self._body_read = int(self.headers.get("Content-Length") or 0) > MAX_JSON_BYTES  # no big uploads
+                raise ApiError(401, "this device is not connected: enter the code shown on the computer")
             for m, pattern, name in _ROUTES:
                 if m == method and (match := pattern.match(path)):
                     args = [unquote(g) for g in match.groups()]
@@ -338,12 +368,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json({"error": f"{exc.__class__.__name__}: {exc}"}, 500)
 
     def _host_ok(self) -> bool:
-        bound = self.server.server_address[0]  # type: ignore[attr-defined]
-        if bound not in ("127.0.0.1", "::1", "localhost"):
-            return True
-        host = (self.headers.get("Host") or "").strip().lower()
-        name = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]")[0] + "]"
-        return name in LOOPBACK_HOSTS
+        return host_allowed(self.server.server_address[0], self.headers.get("Host"))  # type: ignore[attr-defined]
+
+    def _is_this_computer(self) -> bool:
+        return self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+    def _let_in(self) -> bool:
+        return self._is_this_computer() or self.app.access.paired(self.headers.get("Cookie"))
 
     def _drain_body(self) -> None:
         """Read and drop an unread request body, then close the connection. Unread, it would be parsed as
@@ -361,10 +392,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 left -= len(chunk)
         except OSError:
             pass
-
-    def _need_this_computer(self) -> None:
-        if self.client_address[0] not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
-            raise ApiError(403, "the car can only be driven from the computer the server runs on")
 
     def _websocket(self) -> WebSocket:
         """Accept a WebSocket from our own page. Browsers let any site open one, so ``Origin`` must
@@ -384,6 +411,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         return WebSocket(self.connection, self.rfile)
 
+    # ------------------------------------------------------------------ API: phones
+    def get_access(self) -> None:
+        self._json({"let_in": self._let_in(), "this_computer": self._is_this_computer()})
+
+    def post_pair(self) -> None:
+        try:
+            cookie = self.app.access.pair(self.client_address[0], str(self._read_json().get("code") or ""))
+        except PermissionError as exc:
+            raise ApiError(403, str(exc)) from None
+        self._send(200, b'{"let_in": true}', "application/json", {"Set-Cookie": cookie})
+
+    def get_phone(self) -> None:
+        if not self._is_this_computer():
+            raise ApiError(403, "the code is only shown on the computer")
+        self._json(phone_info(*self.server.server_address[:2], self.app.access.code))  # type: ignore[attr-defined]
+
     # ------------------------------------------------------------------ API: driving
     def get_setup(self) -> None:
         self._json(self.app.setup())
@@ -392,19 +435,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._json(setups.outline((self.query.get("name") or [""])[0]))
 
     def post_drive(self, kind: str) -> None:
-        self._need_this_computer()
         body = self._read_json()
         start = {"sim": self.app.start_sim, "car": self.app.start_car, "test": self.app.start_test}[kind]
         self._json(start(body, str(body.get("tab") or "")).public(), 201)
 
     def post_drive_end(self) -> None:
-        self._need_this_computer()
         self._read_json()
         self.app.desk.end()
         self._json({"ok": True})
 
     def ws_drive(self) -> None:
-        self._need_this_computer()
         self.app.desk.attach(self._websocket(), (self.query.get("tab") or [""])[0][:64])
 
     def ws_replay(self, run_id: str) -> None:
@@ -643,6 +683,15 @@ class DashboardServer(ThreadingHTTPServer):
         self.verbose = verbose
 
 
+def phone_info(bound: str, port: int, code: str) -> dict:
+    """What the computer shows to connect a phone: the code, and a link with its QR code per network."""
+    if bound in LOOPBACK_HOSTS:
+        return {"on": False}
+    hosts = local_addresses(setups.CAR_IP) if bound == "0.0.0.0" else [bound]
+    return {"on": True, "code": code, "links": [
+        {"url": f"http://{host}:{port}", "qr": qr.svg(f"http://{host}:{port}/#/pair/{code}")} for host in hosts]}
+
+
 def make_server(host: str = "127.0.0.1", port: int = 8000, runs_dir: Path = archive.RUNS_DIR,
                 live_dir: Path = archive.LIVE_DIR, media: Optional[MediaCache] = None,
                 verbose: bool = False, replays_dir: Path = REPLAYS_DIR) -> DashboardServer:
@@ -665,6 +714,11 @@ def serve(host: str = "127.0.0.1", port: int = 8000, runs_dir: Path = archive.RU
     print(f"website          : {url}  (Ctrl+C to stop)", flush=True)
     print(f"runs             : {count} in {app.runs_dir.resolve()}"
           + (f"; unarchived session in {app.live_dir} (import it from the page)" if live else ""), flush=True)
+    phone = phone_info(host, server.server_address[1], app.access.code)
+    if phone["on"]:
+        links = " or ".join(link["url"] for link in phone["links"]) or "no network yet"
+        print(f"phone            : {links}  code {phone['code']}  (QR code: button 'Use a phone' on the website)",
+              flush=True)
     print(f"ffmpeg           : {app.media.ffmpeg or 'not found - only H.264 MP4s will play'}", flush=True)
     if open_browser:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()

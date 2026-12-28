@@ -1,6 +1,6 @@
 /* The cockpit, shared by the real car and the simulator: mode, stop, wheel, speed range, drive pad and keys.
  * All decisions are made in Python (src/ui/cockpit.py); this only shows its state and passes events on. */
-import { $$, el, hex, toast } from "./ui.js";
+import { $, $$, el, hex, toast } from "./ui.js";
 import { LaneStrip, Screen, Trace, Wheel } from "./instruments.js";
 import { Link, tabId } from "./link.js";
 
@@ -15,11 +15,11 @@ export const drive = {
   get live() { return !!this.session && this.session.phase !== "ended"; },
   get driver() { return !!this.message.driver; },
   is(kind) { return this.session && (this.session.kind === "sim") === (kind === "sim"); },
-  connect() {
+  connect(onDown = () => {}) {
     this.link = new Link(`/ws/drive?tab=${tabId}`, {
       onMessage: (m) => { this.down = false; this.message = m; this.tell(); },
       onFrame: (p) => { for (const f of this.painters) f(p); },
-      onDown: () => { this.down = true; this.tell(); },
+      onDown: () => { this.down = true; this.tell(); onDown(); },
     });
   },
   tell() { for (const f of this.listeners) f(this.message); },
@@ -57,7 +57,7 @@ export class CockpitView {
     this.rows = { max: row("max", "Top speed", "on straights"), min: row("min", "Lowest speed", "in tight corners") };
     const pad = el("div", { class: "pad", role: "group", "aria-label": "Hold to drive" },
       ...[["forward", "Forward, W"], ["left", "Left, A"], ["reverse", "Reverse, S"], ["right", "Right, D"]].map(([a, label]) => this.padButton(a, label)));
-    this.take = el("div", { class: "take", hidden: true }, el("span", { text: "Another tab has the controls." }),
+    this.take = el("div", { class: "take", hidden: true }, el("span", { text: "Another tab or device has the controls." }),
       el("button", { text: "Take the controls", onclick: () => drive.send({ t: "take" }) }));
     this.end = el("button", { class: "quiet", text: "End session", onclick: () => endSession() });
     this.controls = el("aside", { class: "controls" }, this.take, this.badge, this.note,
@@ -86,7 +86,7 @@ export class CockpitView {
   update(m) {
     const session = m.session, s = m.state;
     if (!session || !drive.is(this.kind) || session.phase === "ended") return false;
-    if (session.id !== this.sessionId) { this.sessionId = session.id; this.steer.clear(); this.pace.clear(); this.screen.clear(); this.tops = 0; }
+    if (session.id !== this.sessionId) { this.sessionId = session.id; this.steer.clear(); this.pace.clear(); this.screen.clear(); this.tops = 0; $("main").scrollTop = 0; }
     const running = session.phase === "running" && !!s;
     this.take.hidden = drive.driver;
     for (const b of $$("button, input", this.controls)) if (b !== this.stop && !this.take.contains(b)) b.disabled = !running || !drive.driver;
